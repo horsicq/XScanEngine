@@ -24,7 +24,15 @@
 #include "jar_script.h"
 #include "xandroidbinary.h"
 
-class APK_Script : public JAR_Script {
+#if defined(QT_SCRIPT_LIB)
+#include <QScriptable>
+#endif
+
+class APK_Script : public JAR_Script
+#if defined(QT_SCRIPT_LIB)
+    , protected QScriptable
+#endif
+{
     Q_OBJECT
 
 public:
@@ -34,8 +42,27 @@ public:
 public slots:
     QString getAndroidManifest();
     QString getAndroidManifestRecord(const QString &sRecord);
+#if defined(QT_SCRIPT_LIB)
+    QScriptValue readArchiveMember(const QString &sName, const QScriptValue &maxSize);
+    QScriptValue readArchiveMemberPart(const QString &sName, const QScriptValue &maxOutput, const QScriptValue &maxInput);
+    QScriptValue inflateRaw(const QScriptValue &bytes, const QScriptValue &maxOutput, bool bPrefix);
+    QScriptValue getSigningBlockIDs();
+#elif defined(QT_QML_LIB)
+    QJSValue readArchiveMember(const QString &sName, const QJSValue &maxSize);
+    QJSValue readArchiveMemberPart(const QString &sName, const QJSValue &maxOutput, const QJSValue &maxInput);
+    QJSValue inflateRaw(const QJSValue &bytes, const QJSValue &maxOutput, bool bPrefix);
+    QJSValue getSigningBlockIDs();
+#endif
 
 private:
+#if defined(QT_SCRIPT_LIB)
+    QScriptEngine *scriptEngine();
+#elif defined(QT_QML_LIB)
+    QJSEngine *scriptEngine();
+#endif
+#if defined(QT_SCRIPT_LIB) || defined(QT_QML_LIB)
+    bool readMember(const QString &sName, qint32 nMaxOutput, qint32 nMaxInput, bool bPrefix, QByteArray *pBytes);
+#endif
     XAPK *m_pAPK;
     QString m_sAndroidManifest;
 };
