@@ -19,6 +19,7 @@
  * SOFTWARE.
  */
 #include "binary_script.h"
+#include "xdeflatedecoder.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QXmlStreamReader>
@@ -1879,4 +1880,117 @@ QString Binary_Script::parseXmlFields(const QByteArray &xml, const QString &sNam
     }
     if (reader.hasError() || !XBinary::isPdStructNotCanceled(pd) || parentCount != 1) return QString();
     return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+}
+
+// Requires #include "xdeflatedecoder.h" and QJsonObject/QJsonDocument.
+QString Binary_Script::getFamiStudioFields()
+{
+    const qint64 size = m_pBinary->getSize();
+    const qint64 limit = 4 * 1024 * 1024;
+    if (size <= 12 || size > limit || !XBinary::isPdStructNotCanceled(getPdStruct())) return QString();
+    const QByteArray file = m_pBinary->read_array_process(0, size, getPdStruct());
+    if (file.size() != size || file.left(4) != QByteArray("FMS!", 4)) return QString();
+    const auto u32 = [](const QByteArray &v, qint64 at) -> quint32 {
+        return quint32(quint8(v.at(at))) | (quint32(quint8(v.at(at + 1))) << 8) | (quint32(quint8(v.at(at + 2))) << 16) | (quint32(quint8(v.at(at + 3))) << 24);
+    };
+    const quint32 version = u32(file, 4), expected = u32(file, 8);
+    if (version < 2 || version > 19 || expected < 4 || expected > limit) return QString();
+    QByteArray data;
+    if (!XDeflateDecoder::decompressRaw(file.mid(12), (qint32)expected, false, &data, getPdStruct()) || data.size() != expected) return QString();
+    qint64 pos = 4;
+    if (version >= 15) {
+        if (data.size() - pos < 4) return QString();
+        for (int i = 0; i < 4; ++i) if (quint8(data.at(pos++)) > 1) return QString();
+    }
+    QJsonObject object;
+    const char *names[] = {"title", "author", "copyright"};
+    for (int i = 0; i < 3; ++i) {
+        if (data.size() - pos < 4) return QString();
+        const quint32 length = u32(data, pos); pos += 4;
+        if (length == 0xffffffffU) continue;
+        if (length > 4096 || length > quint32(data.size() - pos) || (version >= 14 && (length & 1))) return QString();
+        QString value;
+        if (version < 14) {
+            for (quint32 j = 0; j < length; ++j) {
+                quint8 c = quint8(data.at(pos + j));
+                if (c) value.append(QChar(c < 128 ? c : '?'));
+            }
+        } else {
+            for (quint32 j = 0; j < length; j += 2) {
+                quint16 c = quint8(data.at(pos + j)) | (quint16(quint8(data.at(pos + j + 1))) << 8);
+                if (!c) continue;
+                if (QChar::isHighSurrogate(c)) {
+                    if (j + 3 >= length) return QString();
+                    quint16 low = quint8(data.at(pos + j + 2)) | (quint16(quint8(data.at(pos + j + 3))) << 8);
+                    if (!QChar::isLowSurrogate(low)) return QString();
+                    value.append(QChar(c)); value.append(QChar(low)); j += 2;
+                } else if (QChar::isLowSurrogate(c)) return QString();
+                else value.append(QChar(c));
+            }
+        }
+        pos += length;
+        if (!value.isEmpty()) object.insert(QString::fromLatin1(names[i]), value);
+    }
+    return QString::fromUtf8(QJsonDocument(object).toJson(QJsonDocument::Compact));
+}
+
+// Bounded J2B/MUSE metadata reader. The compressed payload is a zlib stream.
+QString Binary_Script::getJazz2Fields()
+{
+    const qint64 limit = 4 * 1024 * 1024;
+    const qint64 size = m_pBinary->getSize();
+    if (size < 30 || size > limit || !XBinary::isPdStructNotCanceled(getPdStruct())) return QString();
+    const QByteArray file = m_pBinary->read_array_process(0, size, getPdStruct());
+    if (file.size() != size || file.left(4) != QByteArray("MUSE", 4)) return QString();
+    if (file.mid(4, 4) != QByteArray::fromHex("DEADBEAF") && file.mid(4, 4) != QByteArray::fromHex("DEADBABE")) return QString();
+    const auto u32 = [](const QByteArray &v, qint64 p) -> quint32 {
+        return quint32(quint8(v.at(p))) | (quint32(quint8(v.at(p + 1))) << 8) | (quint32(quint8(v.at(p + 2))) << 16) | (quint32(quint8(v.at(p + 3))) << 24);
+    };
+    const quint32 packed = u32(file, 16), expected = u32(file, 20);
+    if (u32(file, 8) != size || packed != size - 24 || expected < 12 || expected > limit) return QString();
+    const QByteArray input = file.mid(24);
+    if ((XBinary::_getCRC32(input, 0xFFFFFFFF, XBinary::_getCRC32Table_EDB88320()) ^ 0xFFFFFFFF) != u32(file, 12)) return QString();
+    QByteArray data((int)expected + 1, Qt::Uninitialized);
+    z_stream stream = {};
+    if (X_inflateInit2(&stream, MAX_WBITS) != Z_OK) return QString();
+    stream.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(input.constData()));
+    stream.avail_in = (uInt)input.size();
+    stream.next_out = reinterpret_cast<Bytef *>(data.data());
+    stream.avail_out = (uInt)data.size();
+    const int status = X_inflate(&stream, Z_FINISH);
+    const quint64 produced = stream.total_out;
+    X_inflateEnd(&stream);
+    if (status != Z_STREAM_END || produced != expected || !XBinary::isPdStructNotCanceled(getPdStruct())) return QString();
+    data.resize(expected);
+    if (data.left(4) != QByteArray("RIFF", 4) || u32(data, 4) != expected - 8) return QString();
+    const bool am = data.mid(8, 4) == QByteArray("AM  ", 4);
+    if (!am && data.mid(8, 4) != QByteArray("AMFF", 4)) return QString();
+    const QByteArray mainId = am ? QByteArray("INIT", 4) : QByteArray("MAIN", 4);
+    quint32 pos = 12;
+    int chunks = 0;
+    while (pos < expected && chunks++ < 4096) {
+        if (expected - pos < 8) return QString();
+        const quint32 length = u32(data, pos + 4);
+        const QByteArray id = data.mid(pos, 4);
+        pos += 8;
+        if (length > expected - pos) return QString();
+        if (id == mainId) {
+            if (length < 73) return QString();
+            int n = 0;
+            while (n < 64 && data.at(pos + n)) ++n;
+            const QString title = QString::fromLatin1(data.constData() + pos, n).trimmed();
+            const quint8 channels = quint8(data.at(pos + 65));
+            if (!channels || length < 73U + channels) return QString();
+            QJsonObject result;
+            if (!title.isEmpty()) result.insert("title", title);
+            result.insert("channels", channels);
+            result.insert("speed", quint8(data.at(pos + 66)));
+            result.insert("tempo", quint8(data.at(pos + 67)));
+            return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
+        }
+        const quint32 padding = am ? (length & 1U) : 0U;
+        if (padding > expected - pos - length) return QString();
+        pos += length + padding;
+    }
+    return QString();
 }

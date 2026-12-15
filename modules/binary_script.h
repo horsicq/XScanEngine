@@ -54,6 +54,8 @@ public:
 
 public slots:
     qint64 getSize();
+    QString getFamiStudioFields();
+    QString getJazz2Fields();
     QString getXmlFields(const QString &sNamespace, const QString &sParentPath, const QString &sFieldList);
     bool compare(const QString &sSignature, qint64 nOffset = 0);
     bool compareEP(const QString &sSignature, qint64 nOffset = 0);
