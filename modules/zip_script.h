@@ -28,6 +28,13 @@ class ZIP_Script : public Archive_Script {
 
 public:
     explicit ZIP_Script(XZip *pZip, XBinary::FILEPART filePart, const OPTIONS &scanOptions, XBinary::PDSTRUCT *pPdStruct);
+
+public slots:
+    // Returns a JSON object with selected direct child text fields, or an empty string.
+    QString getArchiveXmlFields(const QString &sMember, const QString &sNamespace, const QString &sParentPath, const QString &sFieldList);
+
+private:
+    XZip *m_pZip;
 };
 
 #endif  // ZIP_SCRIPT_H

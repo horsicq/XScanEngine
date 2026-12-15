@@ -19,6 +19,9 @@
  * SOFTWARE.
  */
 #include "binary_script.h"
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QXmlStreamReader>
 #include "native_scan_helpers.h"
 #if defined(QT_QML_LIB) && !defined(QT_SCRIPT_LIB)
 #include <QJSEngine>
@@ -1815,4 +1818,65 @@ XADDR Binary_Script::getBaseAddress()
 XBinary::PDSTRUCT *Binary_Script::getPdStruct()
 {
     return m_pPdStruct;
+}
+
+
+QString Binary_Script::getXmlFields(const QString &sNamespace, const QString &sParentPath, const QString &sFieldList)
+{
+    const qint64 size = m_pBinary->getSize();
+    if (size <= 0 || size > 4 * 1024 * 1024 || !XBinary::isPdStructNotCanceled(getPdStruct())) return QString();
+    const QByteArray data = m_pBinary->read_array_process(0, size, getPdStruct());
+    if (data.size() != size) return QString();
+    return parseXmlFields(data, sNamespace, sParentPath, sFieldList);
+}
+
+QString Binary_Script::parseXmlFields(const QByteArray &xml, const QString &sNamespace, const QString &sParentPath, const QString &sFieldList)
+{
+    constexpr int MAX_DEPTH = 128;
+    constexpr int MAX_FIELD_CHARS = 4096;
+    const QStringList path = sParentPath.split('/', Qt::SkipEmptyParts);
+    const QStringList fields = sFieldList.split(',', Qt::SkipEmptyParts);
+    if (xml.size() > 4 * 1024 * 1024 || path.isEmpty() || path.size() > 16 || fields.isEmpty() || fields.size() > 32 ||
+        sNamespace.size() > 512 || sParentPath.size() > 512 || sFieldList.size() > 1024) return QString();
+    XBinary::PDSTRUCT *pd = getPdStruct();
+    QXmlStreamReader reader(xml);
+    QStringList stack;
+    QJsonObject result;
+    QString current, value;
+    bool nested = false, parentActive = false;
+    int parentCount = 0;
+    while (!reader.atEnd() && XBinary::isPdStructNotCanceled(pd)) {
+        const QXmlStreamReader::TokenType token = reader.readNext();
+        if (token == QXmlStreamReader::DTD || token == QXmlStreamReader::EntityReference) return QString();
+        if (token == QXmlStreamReader::StartElement) {
+            stack.append(reader.name().toString());
+            if (stack.size() > MAX_DEPTH) return QString();
+            if (stack.size() <= path.size() && stack == path.mid(0, stack.size()) && reader.namespaceUri().toString() != sNamespace) return QString();
+            if (!current.isEmpty()) nested = true;
+            if (stack == path && reader.namespaceUri().toString() == sNamespace) {
+                if (++parentCount > 1) return QString();
+                parentActive = true;
+            }
+            if (parentActive && stack.size() == path.size() + 1 && stack.mid(0, path.size()) == path &&
+                reader.namespaceUri().toString() == sNamespace && fields.contains(stack.last())) {
+                current = stack.last();
+                if (result.contains(current)) return QString();
+                value.clear();
+                nested = false;
+            }
+        } else if (token == QXmlStreamReader::Characters && !current.isEmpty() && !nested) {
+            if (value.size() + reader.text().size() > MAX_FIELD_CHARS) return QString();
+            value += reader.text().toString();
+        } else if (token == QXmlStreamReader::EndElement) {
+            if (!current.isEmpty() && stack.size() == path.size() + 1 && stack.last() == current) {
+                if (!nested) result.insert(current, value.trimmed());
+                current.clear();
+            }
+            if (stack == path) parentActive = false;
+            if (stack.isEmpty()) return QString();
+            stack.removeLast();
+        }
+    }
+    if (reader.hasError() || !XBinary::isPdStructNotCanceled(pd) || parentCount != 1) return QString();
+    return QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
 }

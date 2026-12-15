@@ -54,6 +54,7 @@ public:
 
 public slots:
     qint64 getSize();
+    QString getXmlFields(const QString &sNamespace, const QString &sParentPath, const QString &sFieldList);
     bool compare(const QString &sSignature, qint64 nOffset = 0);
     bool compareEP(const QString &sSignature, qint64 nOffset = 0);
     quint8 readByte(qint64 nOffset);
@@ -288,6 +289,7 @@ private:
     bool _loadFmtChecking(bool bDeep, XBinary::PDSTRUCT *pPdStruct);
 
 protected:
+    QString parseXmlFields(const QByteArray &xml, const QString &sNamespace, const QString &sParentPath, const QString &sFieldList);
     XBinary::_MEMORY_MAP *getMemoryMap();
     XADDR getBaseAddress();
     XBinary::PDSTRUCT *getPdStruct();
