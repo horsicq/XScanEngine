@@ -120,6 +120,7 @@ public slots:
     bool isNetObjectPresent(const QString &sString);
     bool isNETUnicodeStringPresent(const QString &sString);
     bool isNetUStringPresent(const QString &sString);
+    bool isCompressedBat2Exe();
     qint64 findSignatureInBlob_NET(const QString &sSignature);
     bool isSignatureInBlobPresent_NET(const QString &sSignature);
     bool isNetGlobalCctorPresent();

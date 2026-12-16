@@ -21,6 +21,9 @@
 #include "pe_script.h"
 #include "native_scan_helpers.h"
 #include "native_dotnet_helpers.h"
+#include "xlzmadecoder.h"
+#include <QBuffer>
+#include <QtEndian>
 
 namespace {
 class DevicePositionGuard {
@@ -154,6 +157,43 @@ bool PE_Script::isNETUnicodeStringPresent(const QString &sString)
 bool PE_Script::isNetUStringPresent(const QString &sString)
 {
     return XBinary::isStringInListPresent(&m_listNetUnicodeStrings, sString, getPdStruct());
+}
+
+bool PE_Script::isCompressedBat2Exe()
+{
+    const qint64 limit = 4 * 1024 * 1024;
+    if (!m_bIsNETPresent || !m_pCliAssembly || !m_pPE->getDevice() || getSize() > limit) return false;
+    DevicePositionGuard guard(m_pPE->getDevice());
+    if (!guard.isValid()) return false;
+    const QVector<XBinary::XRESOURCE_STRUCT> resources = m_pCliAssembly->getResourceStructs();
+    XBinary::XRESOURCE_STRUCT found = {};
+    int count = 0;
+    for (const auto &r : resources) if (r.sName == QLatin1String("data")) { found = r; ++count; }
+    if (count != 1 || found.nOffset < 0 || found.nSize < 21 || found.nSize > limit || found.nOffset > getSize() - found.nSize) return false;
+    QIODevice *dev = m_pPE->getDevice();
+    if (!dev->seek(found.nOffset)) return false;
+    const QByteArray payload = dev->read(found.nSize);
+    if (payload.size() != found.nSize) return false;
+    const uchar *b = reinterpret_cast<const uchar *>(payload.constData());
+    const quint32 dict = qFromLittleEndian<quint32>(b + 1);
+    const quint64 outSize = qFromLittleEndian<quint64>(b + 5), packed = qFromLittleEndian<quint64>(b + 13);
+    if (b[0] >= 225 || dict > 8 * 1024 * 1024 || outSize < 128 || outSize > quint64(limit) || packed != quint64(payload.size() - 21)) return false;
+    QByteArray compressed = payload.mid(21), output;
+    QBuffer input(&compressed), result(&output);
+    if (!input.open(QIODevice::ReadOnly) || !result.open(QIODevice::WriteOnly)) return false;
+    XBinary::DATAPROCESS_STATE state = {};
+    state.pDeviceInput = &input; state.pDeviceOutput = &result;
+    state.nInputLimit = compressed.size(); state.nProcessedLimit = outSize;
+    state.mapProperties.insert(XBinary::FPART_PROP_UNCOMPRESSEDSIZE, qint64(outSize));
+    if (!XLZMADecoder::decompress(&state, payload.left(5), getPdStruct()) || output.size() != qint64(outSize)) return false;
+    QBuffer innerDevice(&output);
+    if (!innerDevice.open(QIODevice::ReadOnly)) return false;
+    XCLIAssembly inner(&innerDevice);
+    XCLIAssembly::CLI_INFO info = inner.getCliInfo(true, getPdStruct());
+    if (!info.bValid) return false;
+    const auto names = inner.getAnsiStrings(&info, getPdStruct());
+    const auto strings = inner.getUnicodeStrings(&info, getPdStruct());
+    return names.contains(QStringLiteral("official_bat2exe_github")) && strings.contains(QStringLiteral("https://github.com/dehoisted/Bat2Exe"));
 }
 
 namespace {
