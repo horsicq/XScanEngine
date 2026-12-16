@@ -69,6 +69,8 @@ set(XSCANENGINE_SOURCES
     ${CMAKE_CURRENT_LIST_DIR}/modules/msdos_script.h
     ${CMAKE_CURRENT_LIST_DIR}/modules/ne_script.cpp
     ${CMAKE_CURRENT_LIST_DIR}/modules/ne_script.h
+    ${CMAKE_CURRENT_LIST_DIR}/modules/native_quicklz.c
+    ${CMAKE_CURRENT_LIST_DIR}/modules/native_quicklz.h
     ${CMAKE_CURRENT_LIST_DIR}/modules/pe_script.cpp
     ${CMAKE_CURRENT_LIST_DIR}/modules/pe_script.h
     ${CMAKE_CURRENT_LIST_DIR}/modules/dotnet_script.cpp

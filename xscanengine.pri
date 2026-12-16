@@ -28,6 +28,7 @@ HEADERS += \
     $$PWD/modules/mach_script.h \
     $$PWD/modules/msdos_script.h \
     $$PWD/modules/ne_script.h \
+    $$PWD/modules/native_quicklz.h \
     $$PWD/modules/pe_script.h \
     $$PWD/modules/dotnet_script.h \
     $$PWD/modules/zip_script.h \
@@ -64,6 +65,7 @@ SOURCES += \
     $$PWD/modules/mach_script.cpp \
     $$PWD/modules/msdos_script.cpp \
     $$PWD/modules/ne_script.cpp \
+    $$PWD/modules/native_quicklz.c \
     $$PWD/modules/pe_script.cpp \
     $$PWD/modules/dotnet_script.cpp \
     $$PWD/modules/zip_script.cpp \

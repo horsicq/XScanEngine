@@ -22,8 +22,10 @@
 #include "native_scan_helpers.h"
 #include "native_dotnet_helpers.h"
 #include "xlzmadecoder.h"
+#include "native_quicklz.h"
 #include <QBuffer>
 #include <QtEndian>
+#include <zlib.h>
 
 namespace {
 class DevicePositionGuard {
@@ -162,7 +164,7 @@ bool PE_Script::isNetUStringPresent(const QString &sString)
 bool PE_Script::isCompressedBat2Exe()
 {
     const qint64 limit = 4 * 1024 * 1024;
-    if (!m_bIsNETPresent || !m_pCliAssembly || !m_pPE->getDevice() || getSize() > limit) return false;
+    if (!m_bIsNETPresent || !m_pCliAssembly || !m_pPE->getDevice() || getSize() > 64 * 1024 * 1024) return false;
     DevicePositionGuard guard(m_pPE->getDevice());
     if (!guard.isValid()) return false;
     const QVector<XBinary::XRESOURCE_STRUCT> resources = m_pCliAssembly->getResourceStructs();
@@ -170,30 +172,97 @@ bool PE_Script::isCompressedBat2Exe()
     int count = 0;
     for (const auto &r : resources) if (r.sName == QLatin1String("data")) { found = r; ++count; }
     if (count != 1 || found.nOffset < 0 || found.nSize < 21 || found.nSize > limit || found.nOffset > getSize() - found.nSize) return false;
+    const quint64 resourceRva = m_cliInfo.header.Resources.VirtualAddress;
+    const quint64 resourceSize = m_cliInfo.header.Resources.Size;
+    qint64 resourceBase = -1;
+    for (const auto &section : m_listSectionHeaders) {
+        const quint64 va = section.VirtualAddress, rawSize = section.SizeOfRawData;
+        if (resourceRva >= va && resourceRva - va <= rawSize && resourceSize <= rawSize - (resourceRva - va)) {
+            resourceBase = qint64(section.PointerToRawData) + qint64(resourceRva - va);
+            break;
+        }
+    }
+    if (resourceBase < 0 || resourceSize < 4 || resourceBase > getSize() || resourceSize > quint64(getSize() - resourceBase) ||
+        found.nOffset < resourceBase + 4 || quint64(found.nOffset - resourceBase) > resourceSize ||
+        quint64(found.nSize) > resourceSize - quint64(found.nOffset - resourceBase)) return false;
     QIODevice *dev = m_pPE->getDevice();
+    const auto &meta = m_cliInfo.metaData;
+    const qint64 rowSize = meta.Tables_TableElementSizes[XCLIASSEMBLY_DEF::metadata_ManifestResource];
+    const qint64 rowStart = meta.Tables_TablesOffsets[XCLIASSEMBLY_DEF::metadata_ManifestResource];
+    const int implSize = meta.nImplementationSize;
+    if (!found.nID || rowSize < 8 + meta.nStringIndexSize + implSize || (implSize != 2 && implSize != 4) ||
+        found.nID > meta.Tables_TablesNumberOfIndexes[XCLIASSEMBLY_DEF::metadata_ManifestResource] || rowStart < 0 ||
+        qint64(found.nID - 1) > (getSize() - rowStart) / rowSize) return false;
+    const qint64 implOffset = rowStart + qint64(found.nID - 1) * rowSize + 8 + meta.nStringIndexSize;
+    if (implOffset < 0 || implOffset > getSize() - implSize || !dev->seek(implOffset)) return false;
+    const QByteArray implementation = dev->read(implSize);
+    if (implementation.size() != implSize || (implSize == 2 ? qFromLittleEndian<quint16>(reinterpret_cast<const uchar *>(implementation.constData())) :
+        qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(implementation.constData()))) != 0) return false;
     if (!dev->seek(found.nOffset)) return false;
     const QByteArray payload = dev->read(found.nSize);
     if (payload.size() != found.nSize) return false;
     const uchar *b = reinterpret_cast<const uchar *>(payload.constData());
-    const quint32 dict = qFromLittleEndian<quint32>(b + 1);
-    const quint64 outSize = qFromLittleEndian<quint64>(b + 5), packed = qFromLittleEndian<quint64>(b + 13);
-    if (b[0] >= 225 || dict > 8 * 1024 * 1024 || outSize < 128 || outSize > quint64(limit) || packed != quint64(payload.size() - 21)) return false;
-    QByteArray compressed = payload.mid(21), output;
-    QBuffer input(&compressed), result(&output);
-    if (!input.open(QIODevice::ReadOnly) || !result.open(QIODevice::WriteOnly)) return false;
-    XBinary::DATAPROCESS_STATE state = {};
-    state.pDeviceInput = &input; state.pDeviceOutput = &result;
-    state.nInputLimit = compressed.size(); state.nProcessedLimit = outSize;
-    state.mapProperties.insert(XBinary::FPART_PROP_UNCOMPRESSEDSIZE, qint64(outSize));
-    if (!XLZMADecoder::decompress(&state, payload.left(5), getPdStruct()) || output.size() != qint64(outSize)) return false;
+    QByteArray output;
+    size_t quickSize = 0;
+    if (b[0] == 0x1f && b[1] == 0x8b && b[2] == 8) {
+        output.resize(int(limit));
+        z_stream z = {};
+        z.next_in = reinterpret_cast<Bytef *>(const_cast<char *>(payload.constData()));
+        z.avail_in = uInt(payload.size());
+        z.next_out = reinterpret_cast<Bytef *>(output.data());
+        z.avail_out = uInt(output.size());
+        if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK) return false;
+        const int status = inflate(&z, Z_FINISH);
+        const bool ok = status == Z_STREAM_END && z.avail_in == 0 && z.total_out <= uLong(limit);
+        const int size = int(z.total_out);
+        inflateEnd(&z);
+        if (!ok) return false;
+        output.resize(size);
+    } else if (xscan_quicklz_size(payload.constData(), size_t(payload.size()), &quickSize)) {
+        size_t written = 0;
+        if (quickSize < 128 || quickSize > size_t(limit)) return false;
+        output.resize(int(quickSize));
+        if (!xscan_quicklz_decompress(payload.constData(), size_t(payload.size()), output.data(), quickSize, &written) || written != quickSize) return false;
+    } else {
+        const quint32 dict = qFromLittleEndian<quint32>(b + 1);
+        const quint64 outSize = qFromLittleEndian<quint64>(b + 5), packed = qFromLittleEndian<quint64>(b + 13);
+        if (b[0] >= 225 || dict > 8 * 1024 * 1024 || outSize < 128 || outSize > quint64(limit) || packed != quint64(payload.size() - 21)) return false;
+        QByteArray compressed = payload.mid(21);
+        QBuffer input(&compressed), result(&output);
+        if (!input.open(QIODevice::ReadOnly) || !result.open(QIODevice::WriteOnly)) return false;
+        XBinary::DATAPROCESS_STATE state = {};
+        state.pDeviceInput = &input; state.pDeviceOutput = &result;
+        state.nInputLimit = compressed.size(); state.nProcessedLimit = outSize;
+        state.mapProperties.insert(XBinary::FPART_PROP_UNCOMPRESSEDSIZE, qint64(outSize));
+        if (!XLZMADecoder::decompress(&state, payload.left(5), getPdStruct()) || output.size() != qint64(outSize)) return false;
+    }
     QBuffer innerDevice(&output);
     if (!innerDevice.open(QIODevice::ReadOnly)) return false;
     XCLIAssembly inner(&innerDevice);
     XCLIAssembly::CLI_INFO info = inner.getCliInfo(true, getPdStruct());
     if (!info.bValid) return false;
     const auto names = inner.getAnsiStrings(&info, getPdStruct());
-    const auto strings = inner.getUnicodeStrings(&info, getPdStruct());
-    return names.contains(QStringLiteral("official_bat2exe_github")) && strings.contains(QStringLiteral("https://github.com/dehoisted/Bat2Exe"));
+    if (!names.contains(QStringLiteral("official_bat2exe_github"))) return false;
+    const QByteArray &heap = info.metaData.baUS;
+    const QString needle = QStringLiteral("https://github.com/dehoisted/Bat2Exe");
+    quint32 pos = 1, total = quint32(heap.size());
+    const uchar *h = reinterpret_cast<const uchar *>(heap.constData());
+    while (pos < total) {
+        quint32 n = 0, c = h[pos++];
+        if (!(c & 0x80)) n = c;
+        else if ((c & 0xc0) == 0x80) { if (pos >= total) return false; n = ((c & 0x3f) << 8) | h[pos++]; if (n < 0x80) return false; }
+        else if ((c & 0xe0) == 0xc0) { if (total - pos < 3) return false; n = ((c & 0x1f) << 24) | (quint32(h[pos]) << 16) | (quint32(h[pos+1]) << 8) | h[pos+2]; pos += 3; if (n < 0x4000) return false; }
+        else return false;
+        if (!n) continue;
+        if (n > total - pos || !(n & 1) || h[pos+n-1] > 1) return false;
+        if (n == quint32(needle.size() * 2 + 1)) {
+            bool equal = true;
+            for (int j = 0; j < needle.size(); ++j) if (qFromLittleEndian<quint16>(h + pos + 2*j) != needle.at(j).unicode()) { equal = false; break; }
+            if (equal) return true;
+        }
+        pos += n;
+    }
+    return false;
 }
 
 namespace {
