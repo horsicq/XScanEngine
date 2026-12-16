@@ -86,6 +86,11 @@ QString PDF_Script::getHeaderCommentAsHex()
     return m_pPDF->getHeaderCommentAsHex(getPdStruct());
 }
 
+QString PDF_Script::getDocumentInfo(const QString &key)
+{
+    return m_pPDF->getDocumentInfo(key, getPdStruct());
+}
+
 bool PDF_Script::isEncrypted()
 {
     return m_pPDF->isEncrypted();

@@ -36,6 +36,7 @@ public slots:
     QList<QVariant> getStringValuesByKey(const QString &sKey);
     bool isValuesHexByKey(const QString &sKey);
     QString getHeaderCommentAsHex();
+    QString getDocumentInfo(const QString &key);
     bool isEncrypted();
     QString getEncryption();
     QString getPermissions();
