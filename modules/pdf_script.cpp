@@ -20,6 +20,11 @@
  */
 #include "pdf_script.h"
 
+qint32 PDF_Script::getRTSNSecureMarkerStatus()
+{
+    return m_pPDF ? m_pPDF->getRTSNSecureMarkerStatus() : -1;
+}
+
 PDF_Script::PDF_Script(XPDF *pPDF, XBinary::FILEPART filePart, const OPTIONS &scanOptions, XBinary::PDSTRUCT *pPdStruct)
     : Binary_Script(pPDF, filePart, scanOptions, pPdStruct)
 {

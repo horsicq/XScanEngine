@@ -37,6 +37,7 @@ public slots:
     bool isValuesHexByKey(const QString &sKey);
     QString getHeaderCommentAsHex();
     QString getDocumentInfo(const QString &key);
+    qint32 getRTSNSecureMarkerStatus();
     bool isEncrypted();
     QString getEncryption();
     QString getPermissions();
