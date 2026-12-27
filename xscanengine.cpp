@@ -4034,6 +4034,12 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
 
                                 if (bScan) {
                                     QString sOriginalName = archiveRecord.mapProperties.value(XBinary::FPART_PROP_ORIGINALNAME).toString();
+                                    const qint32 nNameEnd = (qint32)sOriginalName.indexOf(QChar(0));
+
+                                    if (nNameEnd != -1) {
+                                        // A NUL in a damaged name would cut the whole text output there
+                                        sOriginalName.truncate(nNameEnd);
+                                    }
 
                                     XBinary::setPdStructStatus(pPdStruct, nFreeIndex, sOriginalName);
 
