@@ -43,7 +43,7 @@ class XScanSortWidget : public XShortcutsWidget {
 
 public:
     explicit XScanSortWidget(QWidget *pParent = nullptr);
-    ~XScanSortWidget();
+    ~XScanSortWidget() override;
 
     void adjustView() override;
     void setGlobal(XShortcuts *pShortcuts, XOptions *pXOptions) override;
@@ -65,12 +65,20 @@ private slots:
     void on_checkBoxAVX2_toggled(bool bChecked);
 
 private:
+    void registerOptions();
+    void setupFilters();
+    void restoreOptions();
+    void restoreDatabaseControls();
     void saveOptions();
+    bool validateScan(const QString &sDirectory);
+    XScanEngine::SCAN_OPTIONS scanOptions() const;
+    bool confirmScan(const QString &sDirectory, XScanEngine::SCAN_OPTIONS &options);
+    bool loadDatabase(XScanEngine::SCAN_OPTIONS &options);
+    void runScan(const QString &sDirectory, XScanEngine::SCAN_OPTIONS &options);
 
     Ui::XScanSortWidget *ui;
-    XScanEngine *m_pScanEngine;
-    XScanEngine::SCANENGINETYPE m_engineType;
-    XScanEngine::SCAN_OPTIONS m_scanOptions;
+    XScanEngine *m_pScanEngine = nullptr;
+    XScanEngine::SCANENGINETYPE m_engineType = XScanEngine::SCANENGINETYPE_UNKNOWN;
     XOptions m_sortOptions;
 };
 

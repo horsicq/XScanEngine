@@ -29,56 +29,105 @@
 #include <QVariant>
 
 namespace {
-QString getOptionString(XOptions *pOptions, XOptions::ID id, const QString &sDefaultValue)
+struct DatabaseProfile {
+    XOptions::ID mainPathId;
+    const char *defaultPath;
+    bool hasCustom;
+
+    bool hasMain() const { return mainPathId != XOptions::ID_UNKNOWN; }
+};
+
+DatabaseProfile databaseProfile(XScanEngine::SCANENGINETYPE engineType)
 {
-    QString sResult = sDefaultValue;
-
-    if (pOptions && pOptions->isIDPresent(id)) {
-        QString sValue = pOptions->getValue(id).toString();
-
-        if (!sValue.isEmpty()) {
-            sResult = sValue;
-        }
+    switch (engineType) {
+        case XScanEngine::SCANENGINETYPE_DIE: return {XOptions::ID_SCAN_DIE_DATABASE_MAIN_PATH, "$data/db", true};
+#ifdef USE_PEID
+        case XScanEngine::SCANENGINETYPE_PEID: return {XOptions::ID_SCAN_PEID_DATABASE_PATH, "$data/peid", false};
+#endif
+        case XScanEngine::SCANENGINETYPE_YARA: return {XOptions::ID_SCAN_YARA_DATABASE_PATH, "$data/yara_rules", false};
+        default: return {XOptions::ID_UNKNOWN, "", false};
     }
-
-    return sResult;
-}
-
-bool getOptionBool(XOptions *pOptions, XOptions::ID id, bool bDefaultValue)
-{
-    bool bResult = bDefaultValue;
-
-    if (pOptions && pOptions->isIDPresent(id)) {
-        bResult = pOptions->getValue(id).toBool();
-    }
-
-    return bResult;
 }
 
 QVariant getOptionValue(XOptions *pOptions, XOptions::ID id, const QVariant &varDefaultValue)
 {
-    QVariant result = varDefaultValue;
-
     if (pOptions && pOptions->isIDPresent(id)) {
-        QVariant varValue = pOptions->getValue(id);
-
-        if (varValue.isValid()) {
-            result = varValue;
+        const QVariant value = pOptions->getValue(id);
+        if (value.isValid()) {
+            return value;
         }
     }
 
+    return varDefaultValue;
+}
+
+QString getOptionString(XOptions *pOptions, XOptions::ID id, const QString &sDefaultValue)
+{
+    const QString sValue = getOptionValue(pOptions, id, sDefaultValue).toString();
+    return sValue.isEmpty() ? sDefaultValue : sValue;
+}
+
+bool getOptionBool(XOptions *pOptions, XOptions::ID id, bool bDefaultValue)
+{
+    return (pOptions && pOptions->isIDPresent(id)) ? pOptions->getValue(id).toBool() : bDefaultValue;
+}
+
+template <typename Type>
+void populateFilter(XComboBoxEx *pComboBox, const QString &sTitle, const QSet<Type> &types, QString (*valueFor)(Type), QString (*labelFor)(Type))
+{
+    QList<XComboBoxEx::CUSTOM_FLAG> flags;
+    flags.reserve(types.size());
+    for (Type type : types) {
+        XComboBoxEx::_addCustomFlag(&flags, valueFor(type), labelFor(type), false);
+    }
+
+    // addCustomFlags rebuilds and sorts the entire model, so populate it in one pass.
+    pComboBox->addCustomFlags(sTitle, flags);
+}
+
+template <typename Type, typename Parse>
+QSet<Type> selectedTypes(XComboBoxEx *pComboBox, Parse parse, Type unknown)
+{
+    QSet<Type> result;
+    const QStringList values = pComboBox->getCustomFlagAsString().split('|', Qt::SkipEmptyParts);
+    for (const QString &value : values) {
+        const Type type = parse(value.trimmed());
+        if (type != unknown) {
+            result.insert(type);
+        }
+    }
     return result;
 }
 
-void setDatabaseControlsVisible(Ui::XScanSortWidget *pUi, bool bMain, bool bCustom)
-{
-    pUi->labelDatabaseMain->setVisible(bMain);
-    pUi->lineEditDatabaseMain->setVisible(bMain);
-    pUi->pushButtonDatabaseMain->setVisible(bMain);
+#ifdef USE_XSIMD
+class ScanSimdSettings {
+    Q_DISABLE_COPY(ScanSimdSettings)
+public:
+    ScanSimdSettings(bool bSSE2, bool bAVX2) : m_nSSE2(xsimd_is_sse2_enabled()), m_nAVX2(xsimd_is_avx2_enabled())
+    {
+        apply(bSSE2, bAVX2);
+    }
 
-    pUi->checkBoxDatabaseCustom->setVisible(bCustom);
-    pUi->lineEditDatabaseCustom->setVisible(bCustom);
-    pUi->pushButtonDatabaseCustom->setVisible(bCustom);
+    ~ScanSimdSettings() { apply(m_nSSE2, m_nAVX2); }
+
+private:
+    static void apply(qint32 nSSE2, qint32 nAVX2)
+    {
+        if (xsimd_is_sse2_present()) xsimd_set_sse2(nSSE2);
+        if (xsimd_is_avx2_present()) xsimd_set_avx2(nAVX2);
+    }
+
+    const qint32 m_nSSE2;
+    const qint32 m_nAVX2;
+};
+#endif
+
+void selectDirectory(QWidget *pParent, QLineEdit *pLineEdit, const QString &sCaption)
+{
+    const QString path = QFileDialog::getExistingDirectory(pParent, sCaption, pLineEdit->text());
+    if (!path.isEmpty()) {
+        pLineEdit->setText(path);
+    }
 }
 
 void selectDatabaseDirectory(QWidget *pParent, QLineEdit *pLineEdit, const QString &sCaption)
@@ -152,10 +201,6 @@ bool isFileInDirectory(const QString &sFileName, const QString &sDirectoryName, 
 XScanSortWidget::XScanSortWidget(QWidget *pParent) : XShortcutsWidget(pParent), ui(new Ui::XScanSortWidget)
 {
     ui->setupUi(this);
-
-    m_pScanEngine = nullptr;
-    m_engineType = XScanEngine::SCANENGINETYPE_UNKNOWN;
-    m_scanOptions = {};
 }
 
 XScanSortWidget::~XScanSortWidget()
@@ -189,16 +234,13 @@ void XScanSortWidget::saveOptions()
     m_sortOptions.getCheckBox(ui->checkBoxAVX2, XOptions::ID_SCAN_COLLECTION_FEATURE_AVX2);
 
     if (m_pScanEngine) {
-        if (m_engineType == XScanEngine::SCANENGINETYPE_DIE) {
-            m_sortOptions.setValue(XOptions::ID_SCAN_DIE_DATABASE_MAIN_PATH, ui->lineEditDatabaseMain->text());
+        const DatabaseProfile profile = databaseProfile(m_engineType);
+        if (profile.hasMain()) {
+            m_sortOptions.setValue(profile.mainPathId, ui->lineEditDatabaseMain->text());
+        }
+        if (profile.hasCustom) {
             m_sortOptions.setValue(XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_PATH, ui->lineEditDatabaseCustom->text());
             m_sortOptions.setValue(XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_ENABLED, ui->checkBoxDatabaseCustom->isChecked());
-#ifdef USE_PEID
-        } else if (m_engineType == XScanEngine::SCANENGINETYPE_PEID) {
-            m_sortOptions.setValue(XOptions::ID_SCAN_PEID_DATABASE_PATH, ui->lineEditDatabaseMain->text());
-#endif
-        } else if (m_engineType == XScanEngine::SCANENGINETYPE_YARA) {
-            m_sortOptions.setValue(XOptions::ID_SCAN_YARA_DATABASE_PATH, ui->lineEditDatabaseMain->text());
         }
     }
 
@@ -231,8 +273,21 @@ void XScanSortWidget::setEngine(XScanEngine *pScanEngine)
         return;
     }
 
-    m_sortOptions.setName(QString("collection_%1").arg(pScanEngine->getEngineName()));
+    m_sortOptions.setName(QString("collection_%1").arg(m_pScanEngine->getEngineName()));
+    m_engineType = m_pScanEngine->getEngineType();
+    registerOptions();
+    m_sortOptions.load();
 
+    setupFilters();
+    restoreOptions();
+    restoreDatabaseControls();
+
+    on_checkBoxAllFileTypes_stateChanged(ui->checkBoxAllFileTypes->checkState());
+    on_checkBoxAllTypes_stateChanged(ui->checkBoxAllTypes->checkState());
+}
+
+void XScanSortWidget::registerOptions()
+{
     XScanEngine::addScanFlagIDs(&m_sortOptions);
 
     m_sortOptions.addID(XOptions::ID_SCAN_DIRECTORY_PATH, "");
@@ -257,75 +312,38 @@ void XScanSortWidget::setEngine(XScanEngine *pScanEngine)
     m_sortOptions.addID(XOptions::ID_SCAN_COLLECTION_FEATURE_SSE2, getOptionValue(pGlobalOptions, XOptions::ID_FEATURE_SSE2, true));
     m_sortOptions.addID(XOptions::ID_SCAN_COLLECTION_FEATURE_AVX2, getOptionValue(pGlobalOptions, XOptions::ID_FEATURE_AVX2, true));
 
-    m_engineType = pScanEngine->getEngineType();
-
-    if (m_engineType == XScanEngine::SCANENGINETYPE_DIE) {
-        m_sortOptions.addID(XOptions::ID_SCAN_DIE_DATABASE_MAIN_PATH, getOptionString(pGlobalOptions, XOptions::ID_SCAN_DIE_DATABASE_MAIN_PATH, "$data/db"));
+    const DatabaseProfile profile = databaseProfile(m_engineType);
+    if (profile.hasMain()) {
+        m_sortOptions.addID(profile.mainPathId, getOptionString(pGlobalOptions, profile.mainPathId, profile.defaultPath));
+    }
+    if (profile.hasCustom) {
         m_sortOptions.addID(XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_PATH, getOptionString(pGlobalOptions, XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_PATH, "$data/db_custom"));
         m_sortOptions.addID(XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_ENABLED, getOptionBool(pGlobalOptions, XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_ENABLED, true));
-#ifdef USE_PEID
-    } else if (m_engineType == XScanEngine::SCANENGINETYPE_PEID) {
-        m_sortOptions.addID(XOptions::ID_SCAN_PEID_DATABASE_PATH, getOptionString(pGlobalOptions, XOptions::ID_SCAN_PEID_DATABASE_PATH, "$data/peid"));
-#endif
-    } else if (m_engineType == XScanEngine::SCANENGINETYPE_YARA) {
-        m_sortOptions.addID(XOptions::ID_SCAN_YARA_DATABASE_PATH, getOptionString(pGlobalOptions, XOptions::ID_SCAN_YARA_DATABASE_PATH, "$data/yara_rules"));
     }
+}
 
-    m_sortOptions.load();
-
-    // Without a minimum contents length a QComboBox reports its widest item as its minimum
-    // width, so the three flag/filter combos alone forced the form past 1000px.
-    XComboBoxEx *ppComboBoxes[] = {ui->comboBoxFlags, ui->comboBoxFileType, ui->comboBoxType};
-
-    for (qint32 i = 0; i < 3; i++) {
-        ppComboBoxes[i]->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        ppComboBoxes[i]->setMinimumContentsLength(10);
+void XScanSortWidget::setupFilters()
+{
+    // Do not let the longest filter label force a minimum width on the entire form.
+    XComboBoxEx *comboBoxes[] = {ui->comboBoxFlags, ui->comboBoxFileType, ui->comboBoxType};
+    for (XComboBoxEx *pComboBox : comboBoxes) {
+        pComboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        pComboBox->setMinimumContentsLength(10);
     }
 
     ui->comboBoxFlags->setData(XScanEngine::getScanFlags(), XComboBoxEx::CBTYPE_FLAGS, 0, tr("Flags"));
 
-    {
-        QList<XComboBoxEx::CUSTOM_FLAG> listCustomFlags;
+    populateFilter(ui->comboBoxFileType, tr("File types"), m_pScanEngine->getFileTypesSupported(), XBinary::fileTypeIdToFtString, XBinary::fileTypeIdToString);
+    ui->comboBoxFileType->setCustomFlagsFromString(m_sortOptions.getValue(XOptions::ID_SCAN_COLLECTION_FILETYPES).toString());
 
-        QSetIterator<XBinary::FT> i(pScanEngine->getFileTypesSupported());
-        while (i.hasNext()) {
-            XBinary::FT fileType = i.next();
-            XComboBoxEx::CUSTOM_FLAG customFlag = {};
-            customFlag.value = XBinary::fileTypeIdToFtString(fileType);
-            customFlag.sString = XBinary::fileTypeIdToString(fileType);
-            customFlag.bIsChecked = false;
-            customFlag.bIsReadOnly = false;
-
-            listCustomFlags.append(customFlag);
-        }
-
-        // addCustomFlags() rebuilds the whole model and sorts it, so it is called once
-        // with the complete list rather than once per file type.
-        ui->comboBoxFileType->addCustomFlags(tr("File types"), listCustomFlags);
-        ui->comboBoxFileType->setCustomFlagsFromString(m_sortOptions.getValue(XOptions::ID_SCAN_COLLECTION_FILETYPES).toString());
-    }
-
-    {
-        QList<XComboBoxEx::CUSTOM_FLAG> listCustomFlags;
-
-        QSetIterator<XScanEngine::RECORD_TYPE> i(pScanEngine->getTypesSupported());
-        while (i.hasNext()) {
-            XScanEngine::RECORD_TYPE recordType = i.next();
-            XComboBoxEx::CUSTOM_FLAG customFlag = {};
-            customFlag.value = XScanEngine::recordTypeIdToFtString(recordType);
-            customFlag.sString = XScanEngine::recordTypeIdToString(recordType);
-            customFlag.bIsChecked = false;
-            customFlag.bIsReadOnly = false;
-
-            listCustomFlags.append(customFlag);
-        }
-
-        ui->comboBoxType->addCustomFlags(tr("Types"), listCustomFlags);
-        ui->comboBoxType->setCustomFlagsFromString(m_sortOptions.getValue(XOptions::ID_SCAN_COLLECTION_TYPES).toString());
-    }
+    populateFilter(ui->comboBoxType, tr("Types"), m_pScanEngine->getTypesSupported(), XScanEngine::recordTypeIdToFtString, XScanEngine::recordTypeIdToString);
+    ui->comboBoxType->setCustomFlagsFromString(m_sortOptions.getValue(XOptions::ID_SCAN_COLLECTION_TYPES).toString());
 
     ui->comboBoxFlags->setValue(XScanEngine::getScanFlagsFromGlobalOptions(&m_sortOptions));
+}
 
+void XScanSortWidget::restoreOptions()
+{
     QString sDirectoryName = m_sortOptions.getValue(XOptions::ID_SCAN_DIRECTORY_PATH).toString();
     if (!sDirectoryName.isEmpty()) {
         ui->lineEditDirectoryName->setText(QDir().toNativeSeparators(sDirectoryName));
@@ -359,186 +377,169 @@ void XScanSortWidget::setEngine(XScanEngine *pScanEngine)
         ui->checkBoxAVX2->hide();
     }
 #endif
+}
 
-    if (m_engineType == XScanEngine::SCANENGINETYPE_DIE) {
-        ui->groupBoxDatabases->show();
-        setDatabaseControlsVisible(ui, true, true);
-
-        ui->lineEditDatabaseMain->setText(m_sortOptions.getValue(XOptions::ID_SCAN_DIE_DATABASE_MAIN_PATH).toString());
-        ui->lineEditDatabaseCustom->setText(m_sortOptions.getValue(XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_PATH).toString());
-        ui->checkBoxDatabaseCustom->setChecked(m_sortOptions.getValue(XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_ENABLED).toBool());
-#ifdef USE_PEID
-    } else if (m_engineType == XScanEngine::SCANENGINETYPE_PEID) {
-        ui->groupBoxDatabases->show();
-        setDatabaseControlsVisible(ui, true, false);
-        ui->lineEditDatabaseMain->setText(m_sortOptions.getValue(XOptions::ID_SCAN_PEID_DATABASE_PATH).toString());
-#endif
-    } else if (m_engineType == XScanEngine::SCANENGINETYPE_YARA) {
-        ui->groupBoxDatabases->show();
-        setDatabaseControlsVisible(ui, true, false);
-        ui->lineEditDatabaseMain->setText(m_sortOptions.getValue(XOptions::ID_SCAN_YARA_DATABASE_PATH).toString());
-    } else {
-        ui->groupBoxDatabases->hide();
+void XScanSortWidget::restoreDatabaseControls()
+{
+    const DatabaseProfile profile = databaseProfile(m_engineType);
+    ui->groupBoxDatabases->setVisible(profile.hasMain());
+    if (!profile.hasMain()) {
+        return;
     }
 
-    on_checkBoxAllFileTypes_stateChanged(ui->checkBoxAllFileTypes->checkState());
-    on_checkBoxAllTypes_stateChanged(ui->checkBoxAllTypes->checkState());
+    ui->labelDatabaseMain->show();
+    ui->lineEditDatabaseMain->show();
+    ui->pushButtonDatabaseMain->show();
+    ui->checkBoxDatabaseCustom->setVisible(profile.hasCustom);
+    ui->lineEditDatabaseCustom->setVisible(profile.hasCustom);
+    ui->pushButtonDatabaseCustom->setVisible(profile.hasCustom);
+
+    ui->lineEditDatabaseMain->setText(m_sortOptions.getValue(profile.mainPathId).toString());
+    if (profile.hasCustom) {
+        ui->lineEditDatabaseCustom->setText(m_sortOptions.getValue(XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_PATH).toString());
+        ui->checkBoxDatabaseCustom->setChecked(m_sortOptions.getValue(XOptions::ID_SCAN_DIE_DATABASE_CUSTOM_ENABLED).toBool());
+    }
 }
 
 void XScanSortWidget::on_pushButtonOpenDirectory_clicked()
 {
-    QString sDirectoryName = QFileDialog::getExistingDirectory(this, tr("Open Directory"), ui->lineEditDirectoryName->text());
-
-    if (!sDirectoryName.isEmpty()) {
-        ui->lineEditDirectoryName->setText(sDirectoryName);
-    }
+    selectDirectory(this, ui->lineEditDirectoryName, tr("Open Directory"));
 }
 
 void XScanSortWidget::on_pushButtonScan_clicked()
 {
-    QString sDirectory = ui->lineEditDirectoryName->text().trimmed();
+    const QString sDirectory = ui->lineEditDirectoryName->text().trimmed();
+    if (!m_pScanEngine || !validateScan(sDirectory)) {
+        return;
+    }
 
+    // Remember the user's text exactly. Trimming only applies to this scan.
+    saveOptions();
+    XScanEngine::SCAN_OPTIONS options = scanOptions();
+    if (confirmScan(sDirectory, options) && loadDatabase(options)) {
+        runScan(sDirectory, options);
+    }
+}
+
+bool XScanSortWidget::validateScan(const QString &sDirectory)
+{
     if (sDirectory.isEmpty()) {
         QMessageBox::warning(this, tr("Warning"), tr("Please select a directory"));
-        return;
+        return false;
     }
 
     if (!QDir(sDirectory).exists()) {
         QMessageBox::critical(this, tr("Error"), tr("Directory does not exist"));
-        return;
+        return false;
     }
 
     // An empty format collapses the destination onto the bare "files"/"catalog" directory,
     // so it is rejected here rather than persisted by saveOptions() below.
     if (ui->groupBoxCopy->isChecked() && ui->lineEditCopyFormat->text().trimmed().isEmpty()) {
         QMessageBox::warning(this, tr("Warning"), tr("Please specify a copy format"));
-        return;
+        return false;
     }
 
     if (ui->groupBoxCatalog->isChecked() && ui->lineEditCatalogFormat->text().trimmed().isEmpty()) {
         QMessageBox::warning(this, tr("Warning"), tr("Please specify a catalog format"));
-        return;
+        return false;
     }
 
-    saveOptions();
+    return true;
+}
 
-    m_scanOptions = {};
-    m_scanOptions.bShowType = true;
-    m_scanOptions.bShowVersion = true;
-    m_scanOptions.bShowInfo = true;
-    m_scanOptions.bSubdirectories = ui->checkBoxScanSubdirectories->isChecked();
-    m_scanOptions.bCollection = true;
-    m_scanOptions.bCollectionAllFileTypes = ui->checkBoxAllFileTypes->isChecked();
-    m_scanOptions.bCollectionAllTypes = ui->checkBoxAllTypes->isChecked();
-    m_scanOptions.bCollectionUnknown = ui->checkBoxUnknown->isChecked();
-    m_scanOptions.bCollectionCopyFiles = ui->groupBoxCopy->isChecked();
-    m_scanOptions.bCollectionCopyRemove = ui->checkBoxCopyRemove->isChecked();
-    m_scanOptions.bCollectionCopyMoveToFirst = ui->checkBoxCopyMoveToFirst->isChecked();
-    m_scanOptions.sCollectionCopyFormat = ui->lineEditCopyFormat->text().trimmed();
-    m_scanOptions.bCollectionCreateCatalog = ui->groupBoxCatalog->isChecked();
-    m_scanOptions.sCollectionCatalogFormat = ui->lineEditCatalogFormat->text().trimmed();
-    m_scanOptions.sCollectionResultDirectory = ui->lineEditResult->text().trimmed();
-    m_scanOptions.bCollectionLog = ui->checkBoxScanLog->isChecked();
-    XScanEngine::setScanFlags(&m_scanOptions, ui->comboBoxFlags->getValue().toULongLong());
+XScanEngine::SCAN_OPTIONS XScanSortWidget::scanOptions() const
+{
+    XScanEngine::SCAN_OPTIONS options = {};
+    options.bShowType = true;
+    options.bShowVersion = true;
+    options.bShowInfo = true;
+    options.bSubdirectories = ui->checkBoxScanSubdirectories->isChecked();
+    options.bCollection = true;
+    options.bCollectionAllFileTypes = ui->checkBoxAllFileTypes->isChecked();
+    options.bCollectionAllTypes = ui->checkBoxAllTypes->isChecked();
+    options.bCollectionUnknown = ui->checkBoxUnknown->isChecked();
+    options.bCollectionCopyFiles = ui->groupBoxCopy->isChecked();
+    options.bCollectionCopyRemove = ui->checkBoxCopyRemove->isChecked();
+    options.bCollectionCopyMoveToFirst = ui->checkBoxCopyMoveToFirst->isChecked();
+    options.sCollectionCopyFormat = ui->lineEditCopyFormat->text().trimmed();
+    options.bCollectionCreateCatalog = ui->groupBoxCatalog->isChecked();
+    options.sCollectionCatalogFormat = ui->lineEditCatalogFormat->text().trimmed();
+    options.sCollectionResultDirectory = ui->lineEditResult->text().trimmed();
+    options.bCollectionLog = ui->checkBoxScanLog->isChecked();
+    XScanEngine::setScanFlags(&options, ui->comboBoxFlags->getValue().toULongLong());
 
-    if (m_scanOptions.bCollectionCopyFiles && m_scanOptions.bCollectionCopyRemove) {
-        if (QMessageBox::warning(this, tr("Warning"),
-                                 QString("%1\n\n%2").arg(tr("Source files will be removed after copying. Continue?"), QDir::toNativeSeparators(sDirectory)),
+    if (!options.bCollectionAllFileTypes) {
+        options.stCollectionFileTypes = selectedTypes(ui->comboBoxFileType, XBinary::ftStringToFileTypeId, XBinary::FT_UNKNOWN);
+    }
+    if (!options.bCollectionAllTypes) {
+        options.stCollectionTypes = selectedTypes(ui->comboBoxType, XScanEngine::recordTypeStringToId, XScanEngine::RECORD_TYPE_UNKNOWN);
+    }
+
+    return options;
+}
+
+bool XScanSortWidget::confirmScan(const QString &sDirectory, XScanEngine::SCAN_OPTIONS &options)
+{
+    if (options.bCollectionCopyFiles && (options.bCollectionCopyRemove || options.bCollectionCopyMoveToFirst)) {
+        const QString message = options.bCollectionCopyMoveToFirst ? tr("Source files will be moved to the first matching destination. Continue?")
+                                                                   : tr("Source files will be removed after copying. Continue?");
+        if (QMessageBox::warning(this, tr("Warning"), QString("%1\n\n%2").arg(message, QDir::toNativeSeparators(sDirectory)),
                                  QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
-            return;
+            return false;
         }
     }
 
-    QString sCurrentFileName = XScanEngineProcess::getCollectionCurrentFile(m_scanOptions.sCollectionResultDirectory);
+    QString sCurrentFileName = XScanEngineProcess::getCollectionCurrentFile(options.sCollectionResultDirectory);
 
-    if (!sCurrentFileName.isEmpty() && isFileInDirectory(sCurrentFileName, sDirectory, m_scanOptions.bSubdirectories)) {
+    if (!sCurrentFileName.isEmpty() && isFileInDirectory(sCurrentFileName, sDirectory, options.bSubdirectories)) {
         if (QMessageBox::question(this, tr("Resume scan"), QString("%1\n\n%2").arg(tr("Continue from this file?"), QDir::toNativeSeparators(sCurrentFileName)),
                                   QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes) == QMessageBox::Yes) {
-            m_scanOptions.sCollectionStartFile = sCurrentFileName;
+            options.sCollectionStartFile = sCurrentFileName;
         }
     }
 
-    if (!m_scanOptions.bCollectionAllFileTypes) {
-        QString sFileTypes = ui->comboBoxFileType->getCustomFlagAsString();
-        QList<QString> listFileTypes = sFileTypes.split("|", Qt::SkipEmptyParts);
-        qint32 nNumberOfFileTypes = listFileTypes.count();
-        for (qint32 nI = 0; nI < nNumberOfFileTypes; nI++) {
-            QString sFileType = listFileTypes.at(nI).trimmed();
-            XBinary::FT fileType = XBinary::ftStringToFileTypeId(sFileType);
+    return true;
+}
 
-            if (fileType != XBinary::FT_UNKNOWN) {
-                m_scanOptions.stCollectionFileTypes.insert(fileType);
-            }
-        }
+bool XScanSortWidget::loadDatabase(XScanEngine::SCAN_OPTIONS &options)
+{
+    if (!m_pScanEngine->isDatabaseUsing()) {
+        return true;
     }
 
-    if (!m_scanOptions.bCollectionAllTypes) {
-        QString sTypes = ui->comboBoxType->getCustomFlagAsString();
-        QList<QString> listTypes = sTypes.split("|", Qt::SkipEmptyParts);
-        qint32 nNumberOfTypes = listTypes.count();
-        for (qint32 nI = 0; nI < nNumberOfTypes; nI++) {
-            QString sType = listTypes.at(nI).trimmed();
-            XScanEngine::RECORD_TYPE recordType = XScanEngine::recordTypeStringToId(sType);
-
-            if (recordType != XScanEngine::RECORD_TYPE_UNKNOWN) {
-                m_scanOptions.stCollectionTypes.insert(recordType);
-            }
-        }
+    const DatabaseProfile profile = databaseProfile(m_engineType);
+    if (profile.hasMain()) {
+        options.sMainDatabasePath = ui->lineEditDatabaseMain->text();
+    }
+    if (profile.hasCustom) {
+        options.sCustomDatabasePath = ui->lineEditDatabaseCustom->text();
+        options.bUseCustomDatabase = ui->checkBoxDatabaseCustom->isChecked();
     }
 
-    if (m_pScanEngine && m_pScanEngine->isDatabaseUsing()) {
-        if (m_engineType == XScanEngine::SCANENGINETYPE_DIE) {
-            m_scanOptions.sMainDatabasePath = ui->lineEditDatabaseMain->text();
-            m_scanOptions.sCustomDatabasePath = ui->lineEditDatabaseCustom->text();
-            m_scanOptions.bUseCustomDatabase = ui->checkBoxDatabaseCustom->isChecked();
-#ifdef USE_PEID
-        } else if (m_engineType == XScanEngine::SCANENGINETYPE_PEID) {
-            m_scanOptions.sMainDatabasePath = ui->lineEditDatabaseMain->text();
-#endif
-        } else if (m_engineType == XScanEngine::SCANENGINETYPE_YARA) {
-            m_scanOptions.sMainDatabasePath = ui->lineEditDatabaseMain->text();
-        }
-
-        if (!m_pScanEngine->loadDatabase(&m_scanOptions, nullptr)) {
-            QMessageBox::critical(this, tr("Error"), QString("%1: %2").arg(tr("Cannot load database"), QDir::toNativeSeparators(m_scanOptions.sMainDatabasePath)));
-            return;
-        }
+    if (!m_pScanEngine->loadDatabase(&options, nullptr)) {
+        QMessageBox::critical(this, tr("Error"), QString("%1: %2").arg(tr("Cannot load database"), QDir::toNativeSeparators(options.sMainDatabasePath)));
+        return false;
     }
+    return true;
+}
 
-    XScanEngineProcess scanEngineProcess(m_pScanEngine);
+void XScanSortWidget::runScan(const QString &sDirectory, XScanEngine::SCAN_OPTIONS &options)
+{
+    XScanEngineProcess process(m_pScanEngine);
 #ifdef USE_XSIMD
-    qint32 nOldSSE2 = xsimd_is_sse2_enabled();
-    qint32 nOldAVX2 = xsimd_is_avx2_enabled();
+    // Declare this before the dialog. Its destructor joins the worker before
+    // the process-wide SIMD settings and the borrowed scan options go away.
+    ScanSimdSettings simd(ui->checkBoxSSE2->isChecked(), ui->checkBoxAVX2->isChecked());
 #endif
-    {
-        XDialogProcess ds(this, &scanEngineProcess);
-        ds.setGlobal(getShortcuts(), getGlobalOptions());
-        XBinary::PDSTRUCT *pPdStruct = ds.getPdStruct();
-        pPdStruct->nBufferSize = getBufferSizeFromComboBox(ui->comboBoxReadBufferSize);
-        pPdStruct->nFileBufferSize = getBufferSizeFromComboBox(ui->comboBoxFileBufferSize);
-        scanEngineProcess.setData(sDirectory, &m_scanOptions, pPdStruct);
-#ifdef USE_XSIMD
-        if (xsimd_is_sse2_present()) {
-            xsimd_set_sse2(ui->checkBoxSSE2->isChecked());
-        }
-
-        if (xsimd_is_avx2_present()) {
-            xsimd_set_avx2(ui->checkBoxAVX2->isChecked());
-        }
-#endif
-        ds.start();
-        ds.exec();
-    }  // ~XDialogProcess stops the worker thread and waits for it, so the SIMD globals below
-       // are restored only once nothing is still scanning with them.
-#ifdef USE_XSIMD
-    if (xsimd_is_sse2_present()) {
-        xsimd_set_sse2(nOldSSE2);
-    }
-
-    if (xsimd_is_avx2_present()) {
-        xsimd_set_avx2(nOldAVX2);
-    }
-#endif
+    XDialogProcess dialog(this, &process);
+    dialog.setGlobal(getShortcuts(), getGlobalOptions());
+    XBinary::PDSTRUCT *pProgress = dialog.getPdStruct();
+    pProgress->nBufferSize = getBufferSizeFromComboBox(ui->comboBoxReadBufferSize);
+    pProgress->nFileBufferSize = getBufferSizeFromComboBox(ui->comboBoxFileBufferSize);
+    process.setData(sDirectory, &options, pProgress);
+    dialog.start();
+    dialog.exec();
 }
 
 void XScanSortWidget::on_checkBoxAllFileTypes_stateChanged(int nState)
@@ -568,11 +569,7 @@ void XScanSortWidget::on_toolButtonCopyInfo_clicked()
 
 void XScanSortWidget::on_pushButtonResult_clicked()
 {
-    QString sDirectoryName = QFileDialog::getExistingDirectory(this, tr("Open Directory"), ui->lineEditResult->text());
-
-    if (!sDirectoryName.isEmpty()) {
-        ui->lineEditResult->setText(sDirectoryName);
-    }
+    selectDirectory(this, ui->lineEditResult, tr("Open Directory"));
 }
 
 void XScanSortWidget::on_pushButtonDatabaseMain_clicked()

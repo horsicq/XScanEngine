@@ -20,6 +20,7 @@
  */
 #include "xscanengine.h"
 #include <QCryptographicHash>
+#include <QScopedPointer>
 #include <algorithm>
 #include <limits>
 #include <QFileInfo>
@@ -3762,19 +3763,24 @@ XScanEngine::SCAN_RESULT XScanEngine::scanSubdevice(QIODevice *pDevice, qint64 n
 
 void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCANID parentId, SCAN_OPTIONS *pScanOptions, bool bInit, XBinary::PDSTRUCT *pPdStruct)
 {
-    QElapsedTimer *pScanTimer = nullptr;
+    // A detector or nested scan may invoke a callback that releases its
+    // progress owner. Never pass that pointer to a subsequent scan.
+    const auto lifetime = XBinary::retainPdStructLifetime(pPdStruct);
+    const auto progressAlive = [&]() { return !pPdStruct || XBinary::isPdStructLifetimeAlive(lifetime); };
+    if (!progressAlive()) return;
+
+    QElapsedTimer scanTimer;
     qint64 nSize = pDevice->size();
 
     if (bInit) {
-        pScanTimer = new QElapsedTimer;
-        pScanTimer->start();
+        scanTimer.start();
         pScanResult->sFileName = XBinary::getDeviceFileName(pDevice);
         pScanResult->nSize = nSize;
     }
 
     QIODevice *_pDevice = pDevice;
-    char *pBuffer = nullptr;
-    QBuffer *bufDevice = nullptr;
+    QScopedArrayPointer<char> pBuffer;
+    QScopedPointer<QBuffer> bufDevice;
 
     bool bMemory = false;
 
@@ -3787,24 +3793,27 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
     }
 
     if (bMemory) {
-        bufDevice = new QBuffer;
+        bufDevice.reset(new QBuffer);
 
-        pBuffer = new char[nSize];
+        pBuffer.reset(new char[nSize]);
 
         if (nSize) {
-            XBinary::read_array_process(_pDevice, 0, pBuffer, nSize, pPdStruct);
+            XBinary::read_array_process(_pDevice, 0, pBuffer.data(), nSize, pPdStruct);
+            if (!progressAlive()) return;
         }
 
-        bufDevice->setData(pBuffer, nSize);
+        bufDevice->setData(pBuffer.data(), nSize);
         bufDevice->open(QIODevice::ReadOnly);
 
-        bufDevice->setProperty("Memory", (quint64)pBuffer);
+        bufDevice->setProperty("Memory", (quint64)pBuffer.data());
         bufDevice->setProperty("FileName", XBinary::getDeviceFileName(_pDevice));
 
-        _pDevice = bufDevice;
+        _pDevice = bufDevice.data();
     }
 
     QSet<XBinary::FT> stFT = XFormats::getFileTypes(_pDevice, XBinary::FT_FLAG_FORMATS, pPdStruct);
+
+    if (!progressAlive()) return;
 
     if (bInit || (pScanOptions->fileType == XBinary::FT_BINARY)) {
         if (pScanOptions->fileType != XBinary::FT_UNKNOWN) {
@@ -3816,19 +3825,24 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
         if (stFT.contains(XBinary::FT_PE32) || stFT.contains(XBinary::FT_PE64) || stFT.contains(XBinary::FT_LE) || stFT.contains(XBinary::FT_LX) ||
             stFT.contains(XBinary::FT_NE)) {
             _processDetect(0, pScanResult, _pDevice, parentId, XBinary::FT_MSDOS, pScanOptions, true, pPdStruct);
+            if (!progressAlive()) return;
         }
 
         if (stFT.contains(XBinary::FT_APK) || stFT.contains(XBinary::FT_IPA)) {
             _processDetect(0, pScanResult, _pDevice, parentId, XBinary::FT_JAR, pScanOptions, true, pPdStruct);
+            if (!progressAlive()) return;
             _processDetect(0, pScanResult, _pDevice, parentId, XBinary::FT_ZIP, pScanOptions, true, pPdStruct);
+            if (!progressAlive()) return;
         }
 
         if (stFT.contains(XBinary::FT_JAR)) {
             _processDetect(0, pScanResult, _pDevice, parentId, XBinary::FT_ZIP, pScanOptions, true, pPdStruct);
+            if (!progressAlive()) return;
         }
 
         if (stFT.contains(XBinary::FT_DOS4G)) {
             _processDetect(0, pScanResult, _pDevice, parentId, XBinary::FT_DOS16M, pScanOptions, true, pPdStruct);
+            if (!progressAlive()) return;
         }
     }
 
@@ -3838,14 +3852,14 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
         _processDetect(&scanIdMain, pScanResult, _pDevice, parentId, XBinary::FT_PE32, pScanOptions, true, pPdStruct);
         if (bInit) pScanResult->ftInit = XBinary::FT_PE32;
 
-        if (XPE::isNETPresent(_pDevice)) {
+        if (progressAlive() && XPE::isNETPresent(_pDevice)) {
             _processDetect(0, pScanResult, _pDevice, scanIdMain, XBinary::FT_CLI_ASSEMBLY, pScanOptions, false, pPdStruct);
         }
     } else if (stFT.contains(XBinary::FT_PE64)) {
         _processDetect(&scanIdMain, pScanResult, _pDevice, parentId, XBinary::FT_PE64, pScanOptions, true, pPdStruct);
         if (bInit) pScanResult->ftInit = XBinary::FT_PE64;
 
-        if (XPE::isNETPresent(_pDevice)) {
+        if (progressAlive() && XPE::isNETPresent(_pDevice)) {
             _processDetect(0, pScanResult, _pDevice, scanIdMain, XBinary::FT_CLI_ASSEMBLY, pScanOptions, false, pPdStruct);
         }
     } else if (stFT.contains(XBinary::FT_ELF32)) {
@@ -3950,6 +3964,7 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
             _processDetect(&scanIdMain, &_scanResultBinary, _pDevice, parentId, XBinary::FT_BINARY, pScanOptions, false, pPdStruct);
         }
 
+        if (!progressAlive()) return;
         bool bIsBinary = _scanResultBinary.listRecords.count();
 
         {
@@ -3990,6 +4005,7 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
             }
         }
 
+        if (!progressAlive()) return;
         bool bIsCOM = hasNonGenericCOMRecords(_scanResultCOM.listRecords);
 
         _processDetect(&scanIdMain, &_scanResultBinary, _pDevice, parentId, XBinary::FT_BINARY, pScanOptions, !bIsCOM, pPdStruct);
@@ -4007,6 +4023,7 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
         pScanResult->ftInit = XBinary::FT_BINARY;
     }
 
+    if (!progressAlive()) return;
     if (!(pScanOptions->bCollection)) {
         if (pScanOptions->bIsArchivesScan) {
             qint32 nLimit = 1000;
@@ -4096,7 +4113,7 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
 
                         XBinary::freeFileBuffer(&pArchiveRecord);
 
-                        if (nCurrentIndex > nLimit) {
+                        if (!progressAlive() || nCurrentIndex > nLimit) {
                             break;
                         }
 
@@ -4104,12 +4121,12 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
                             break;
                         }
 
-                        XBinary::setPdStructCurrentIncrement(pPdStruct, nFreeIndex);
+                        if (pPdStruct && !XBinary::setPdStructCurrentIncrementChecked(pPdStruct, nFreeIndex, lifetime)) break;
                     }
 
-                    pArchive->finishUnpack(&state, pPdStruct);
+                    pArchive->finishUnpack(&state, progressAlive() ? pPdStruct : nullptr);
 
-                    XBinary::setPdStructFinished(pPdStruct, nFreeIndex);
+                    XBinary::setPdStructFinishedChecked(pPdStruct, nFreeIndex, lifetime);
                 }
 
                 if (pArchive) {
@@ -4118,6 +4135,7 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
             }
         }
 
+        if (!progressAlive()) return;
         QList<XBinary::FPART> listFileParts;
 
         if (pScanOptions->bIsResourcesScan || pScanOptions->bIsRecursiveScan) {
@@ -4194,10 +4212,10 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
                     }
                 }
 
-                XBinary::setPdStructCurrentIncrement(pPdStruct, nFreeIndex);
+                if (!progressAlive() || (pPdStruct && !XBinary::setPdStructCurrentIncrementChecked(pPdStruct, nFreeIndex, lifetime))) return;
             }
 
-            XBinary::setPdStructFinished(pPdStruct, nFreeIndex);
+            XBinary::setPdStructFinishedChecked(pPdStruct, nFreeIndex, lifetime);
         }
     }
 
@@ -4219,11 +4237,7 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
         XBinary::clearPdStructInfoString(pPdStruct);
     }
 
-    if (pScanTimer) {
-        pScanResult->nScanTime = pScanTimer->elapsed();
-
-        delete pScanTimer;
-    }
+    if (bInit) pScanResult->nScanTime = scanTimer.elapsed();
 
     if (pScanOptions->bCollection) {
         QString sFileName = XBinary::getDeviceFileName(_pDevice);
@@ -4308,20 +4322,17 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
                     }
                 }
 
-                bool bCopy = true;
-
-                if (bCopy) {
-                    bCopy = !(XBinary::isFileExists(sPath));
-                }
-
                 if (_pDevice->property("IsFilePartRecord").toBool() || _pDevice->property("IsArchiveRecord").toBool()) {
-                    bCopy = XBinary::dumpToFile(sPath, _pDevice, pPdStruct);
-                } else {
-                    if (pScanOptions->bCollectionCopyMoveToFirst) {
-                        XHandler::addRecord_Move(&(pScanResult->listHandlers), XBinary::getDeviceFileName(_pDevice), sPath);
-                    } else {
-                        XHandler::addRecord_Copy(&(pScanResult->listHandlers), XBinary::getDeviceFileName(_pDevice), sPath);
+                    // In-memory records bypass the deferred file handler. Apply
+                    // the collection's no-replacement rule here too.
+                    const QFileInfo destination(sPath);
+                    if (destination.exists() || destination.isSymLink() || !XBinary::dumpToFile(sPath, _pDevice, pPdStruct)) {
+                        emit errorMessage(QString("%1: %2").arg(tr("Cannot copy file"), sPath));
                     }
+                } else if (pScanOptions->bCollectionCopyMoveToFirst) {
+                    XHandler::addRecord_Move(&pScanResult->listHandlers, sFileName, sPath);
+                } else {
+                    XHandler::addRecord_Copy(&pScanResult->listHandlers, sFileName, sPath);
                 }
 
                 bFirstCopied = true;
@@ -4340,15 +4351,6 @@ void XScanEngine::scanProcess(QIODevice *pDevice, SCAN_RESULT *pScanResult, SCAN
                 XBinary::appendToFile(sPath, sFileName.toUtf8());
             }
         }
-    }
-
-    if (bufDevice) {
-        bufDevice->close();
-        delete bufDevice;
-    }
-
-    if (pBuffer) {
-        delete[] pBuffer;
     }
 }
 

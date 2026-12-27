@@ -24,6 +24,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSettings>
+#include <algorithm>
 
 namespace {
 const char *g_pszCollectionProgressFileName = "scan.ini";
@@ -55,77 +56,49 @@ bool isSameFileName(const QString &sFileName1, const QString &sFileName2)
     return bResult;
 }
 
-QString getCollectionDirectory(const QString &sCollectionResultDirectory)
+QString getCollectionDirectory(const QString &path)
 {
-    QString sResult = sCollectionResultDirectory;
-
-    if (sResult.isEmpty()) {
-        sResult = "collection";
-    }
-
-    return sResult;
+    return path.isEmpty() ? QStringLiteral("collection") : path;
 }
 
-QString getCollectionProgressFileNameByDirectory(const QString &sCollectionDirectory)
+QString progressFileName(const QString &resultDirectory)
 {
-    QString sResult = sCollectionDirectory;
-
-    if (QString::compare(QFileInfo(sResult).fileName(), g_pszCollectionProgressFileName, Qt::CaseInsensitive) != 0) {
-        if (sResult.isEmpty()) {
-            sResult = "collection";
-        }
-
-        sResult = sResult + QDir::separator() + g_pszCollectionProgressFileName;
-    }
-
-    return sResult;
+    return QDir(getCollectionDirectory(resultDirectory)).filePath(g_pszCollectionProgressFileName);
 }
 
-QString getCollectionProgressFileName(const XScanEngine::SCAN_OPTIONS *pScanOptions)
+bool isCollectionProgress(const QString &path)
 {
-    QString sResult;
-
-    if (pScanOptions && pScanOptions->bCollection) {
-        QString sCollectionDirectory = pScanOptions->sCollectionResultDirectory;
-
-        if (sCollectionDirectory.isEmpty()) {
-            sCollectionDirectory = "collection";
-        }
-
-        if (!XBinary::isDirectoryExists(sCollectionDirectory)) {
-            XBinary::createDirectory(sCollectionDirectory);
-        }
-
-        sResult = getCollectionProgressFileNameByDirectory(sCollectionDirectory);
-    }
-
-    return sResult;
+    const QFileInfo file(path);
+    if (!file.isFile() || file.isSymLink()) return false;
+    QSettings settings(path, QSettings::IniFormat);
+    return settings.contains("CurrentFolder") && settings.contains(g_pszCollectionProgressCurrentFile) &&
+           settings.allKeys().size() == 2 && settings.status() == QSettings::NoError;
 }
 
-QString getProgressPath(const QString &sFileName)
+bool writeCollectionProgress(const QString &path, const QString &folder, const QString &file)
 {
-    QString sResult;
-
-    if (!sFileName.isEmpty()) {
-        sResult = QDir::toNativeSeparators(getNormalizedPath(sFileName));
-    }
-
-    return sResult;
+    QSettings settings(path, QSettings::IniFormat);
+    settings.setValue("CurrentFolder", QDir::toNativeSeparators(getNormalizedPath(folder)));
+    settings.setValue(g_pszCollectionProgressCurrentFile, QDir::toNativeSeparators(getNormalizedPath(file)));
+    settings.sync();
+    return settings.status() == QSettings::NoError;
 }
 
-void writeCollectionProgress(const QString &sProgressFileName, const QString &sCurrentFolder, const QString &sCurrentFile, bool bReset)
+// XBinary::findFiles returns absolute paths and does not traverse symlinks.
+void excludeNestedOutput(QList<QString> &files, const QString &input, const QString &output)
 {
-    if (!sProgressFileName.isEmpty()) {
-        QSettings settings(sProgressFileName, QSettings::IniFormat);
+#ifdef Q_OS_WIN
+    const Qt::CaseSensitivity sensitivity = Qt::CaseInsensitive;
+#else
+    const Qt::CaseSensitivity sensitivity = Qt::CaseSensitive;
+#endif
+    const QString inputPrefix = input.endsWith('/') ? input : input + '/';
+    const QString outputPrefix = output.endsWith('/') ? output : output + '/';
+    if (!outputPrefix.startsWith(inputPrefix, sensitivity)) return;
 
-        if (bReset) {
-            settings.clear();
-        }
-
-        settings.setValue("CurrentFolder", getProgressPath(sCurrentFolder));
-        settings.setValue(g_pszCollectionProgressCurrentFile, getProgressPath(sCurrentFile));
-        settings.sync();
-    }
+    files.erase(std::remove_if(files.begin(), files.end(), [&](const QString &file) {
+        return file.startsWith(outputPrefix, sensitivity);
+    }), files.end());
 }
 }  // namespace
 
@@ -150,9 +123,12 @@ XScanEngineProcess::XScanEngineProcess(XScanEngine *pScanEngine, QObject *pParen
 QString XScanEngineProcess::getCollectionCurrentFile(const QString &sCollectionDirectory)
 {
     QString sResult;
-    QString sProgressFileName = getCollectionProgressFileNameByDirectory(sCollectionDirectory);
+    // Also accept a direct path when reading a saved checkpoint.
+    const QFileInfo info(sCollectionDirectory);
+    const QString sProgressFileName = info.isFile() && info.fileName().compare(g_pszCollectionProgressFileName, Qt::CaseInsensitive) == 0
+                                         ? sCollectionDirectory : progressFileName(sCollectionDirectory);
 
-    if (QFile::exists(sProgressFileName)) {
+    if (isCollectionProgress(sProgressFileName)) {
         QSettings settings(sProgressFileName, QSettings::IniFormat);
         sResult = settings.value(g_pszCollectionProgressCurrentFile).toString();
 
@@ -244,71 +220,8 @@ void XScanEngineProcess::process()
 
                 emit scanResult(*m_pScanResult);
             }
-        } else if (m_scanType == SCAN_TYPE_DIRECTORY) {
-            if ((m_sDirectoryName != "") && (m_pScanOptions)) {
-                XBinary::setPdStructStatus(pPdStruct, nFreeIndex, tr("Directory scan"));
-                QString sCollectionProgressFileName = getCollectionProgressFileName(m_pScanOptions);
-                writeCollectionProgress(sCollectionProgressFileName, m_sDirectoryName, QString(), true);
-
-                QList<QString> listFileNames;
-
-                XBinary::findFiles(m_sDirectoryName, &listFileNames, m_pScanOptions->bSubdirectories, 0, pPdStruct);
-
-                qint32 nStartIndex = 0;
-                qint32 nTotal = listFileNames.count();
-
-                if (!m_pScanOptions->sCollectionStartFile.isEmpty()) {
-                    bool bFound = false;
-
-                    for (qint32 i = 0; i < nTotal; i++) {
-                        if (isSameFileName(listFileNames.at(i), m_pScanOptions->sCollectionStartFile)) {
-                            nStartIndex = i;
-                            bFound = true;
-                            break;
-                        }
-                    }
-
-                    if (!bFound) {
-                        // The enumerator refuses symlinks and non-canonical paths that the
-                        // GUI-side resume prompt accepts, so the start file can be missing.
-                        nStartIndex = 0;
-                        emit warningMessage(tr("Cannot resume from the file, scanning all files"));
-                    }
-                }
-
-                XBinary::setPdStructTotal(pPdStruct, nFreeIndex, nTotal);
-
-                for (qint32 i = nStartIndex; (i < nTotal) && XBinary::isPdStructNotCanceled(pPdStruct); i++) {
-                    QString sFileName = listFileNames.at(i);
-
-                    XBinary::setPdStructCurrent(pPdStruct, nFreeIndex, i);
-                    XBinary::setPdStructStatus(pPdStruct, nFreeIndex, sFileName);
-
-                    writeCollectionProgress(sCollectionProgressFileName, m_sDirectoryName, sFileName, false);
-
-                    emit scanFileStarted(sFileName);
-
-                    if (sFileName != "") {
-                        QFile file;
-                        file.setFileName(sFileName);
-
-                        XScanEngine::SCAN_RESULT scanResult = {};
-
-                        if (file.open(QIODevice::ReadOnly)) {
-                            scanResult = _scanDevice(&file, m_pScanOptions, pPdStruct);
-
-                            file.close();
-                        }
-
-                        XHandler xhandler;
-                        xhandler.processRecords(&scanResult.listHandlers, pPdStruct);
-                    }
-                }
-
-                if (!sCollectionProgressFileName.isEmpty() && XBinary::isPdStructNotCanceled(pPdStruct)) {
-                    QFile::remove(sCollectionProgressFileName);
-                }
-            }
+        } else if (m_scanType == SCAN_TYPE_DIRECTORY && !m_sDirectoryName.isEmpty() && m_pScanOptions) {
+            processDirectory(pPdStruct, nFreeIndex);
         }
 
         XBinary::setPdStructFinished(pPdStruct, nFreeIndex);
@@ -317,17 +230,96 @@ void XScanEngineProcess::process()
     emit scanFinished(elapsedTimer.elapsed());
 }
 
+void XScanEngineProcess::processDirectory(XBinary::PDSTRUCT *pPdStruct, qint32 nFreeIndex)
+{
+    XBinary::setPdStructStatus(pPdStruct, nFreeIndex, tr("Directory scan"));
+    const QString input = QFileInfo(m_sDirectoryName).canonicalFilePath();
+    QString progressPath;
+    QString output;
+    if (m_pScanOptions->bCollection) {
+        const QString result = getCollectionDirectory(m_pScanOptions->sCollectionResultDirectory);
+        if (!QDir().mkpath(result)) {
+            emit errorMessage(tr("Cannot create result directory: %1").arg(result));
+            return;
+        }
+
+        output = QFileInfo(result).canonicalFilePath();
+        if (output.isEmpty() || isSameFileName(input, output)) {
+            emit errorMessage(tr("Select a result directory different from the source directory."));
+            return;
+        }
+
+        progressPath = progressFileName(result);
+        const QFileInfo existing(progressPath);
+        if (existing.isSymLink() || (existing.exists() && !isCollectionProgress(progressPath))) {
+            emit errorMessage(tr("Cannot replace an unrelated progress file: %1").arg(progressPath));
+            return;
+        }
+    }
+
+    QList<QString> files;
+    XBinary::findFiles(m_sDirectoryName, &files, m_pScanOptions->bSubdirectories, 0, pPdStruct);
+    if (!output.isEmpty()) excludeNestedOutput(files, input, output);
+    if (!XBinary::isPdStructNotCanceled(pPdStruct)) return;
+
+    int start = 0;
+    const QString &resume = m_pScanOptions->sCollectionStartFile;
+    if (!resume.isEmpty()) {
+        while (start < files.size() && !isSameFileName(files.at(start), resume)) ++start;
+        if (start == files.size()) {
+            start = 0;
+            emit warningMessage(tr("Cannot resume from the file, scanning all files"));
+        }
+    }
+
+    XBinary::setPdStructTotal(pPdStruct, nFreeIndex, files.size());
+    XHandler handler;
+    QString firstError;
+    int transferErrors = 0;
+    // A batch can encounter many collisions. Report a single summary to the GUI.
+    connect(&handler, &XHandler::errorMessage, this, [&](const QString &message) {
+        if (transferErrors++ == 0) firstError = message;
+    }, Qt::DirectConnection);
+
+    for (int i = start; i < files.size() && XBinary::isPdStructNotCanceled(pPdStruct); ++i) {
+        const QString &fileName = files.at(i);
+        XBinary::setPdStructCurrent(pPdStruct, nFreeIndex, i);
+        XBinary::setPdStructStatus(pPdStruct, nFreeIndex, fileName);
+        if (!progressPath.isEmpty() && !writeCollectionProgress(progressPath, m_sDirectoryName, fileName)) {
+            emit errorMessage(tr("Cannot save scan progress: %1").arg(progressPath));
+            return;
+        }
+
+        emit scanFileStarted(fileName);
+        QFile file(fileName);
+        if (!file.open(QIODevice::ReadOnly)) continue;
+
+        XScanEngine::SCAN_RESULT result = _scanDevice(&file, m_pScanOptions, pPdStruct);
+        file.close();
+        if (m_pScanOptions->bCollection) {
+            handler.processCollectionRecords(result.listHandlers, pPdStruct);
+        } else {
+            handler.processRecords(&result.listHandlers, pPdStruct);
+        }
+    }
+
+    if (transferErrors > 0) {
+        emit errorMessage(transferErrors == 1 ? firstError : tr("File transfer errors: %1\n%2").arg(transferErrors).arg(firstError));
+    }
+    if (!progressPath.isEmpty() && XBinary::isPdStructNotCanceled(pPdStruct) && isCollectionProgress(progressPath)) {
+        QFile::remove(progressPath);
+    }
+}
+
 XScanEngine::SCAN_RESULT XScanEngineProcess::_scanDevice(QIODevice *pDevice, XScanEngine::SCAN_OPTIONS *pScanOptions, XBinary::PDSTRUCT *pPdStruct)
 {
     XScanEngine::SCAN_RESULT _scanResult = m_pScanEngine->scanDevice(pDevice, m_pScanOptions, pPdStruct);
     emit scanResult(_scanResult);
 
-    if (!(pDevice->property("IsArchiveRecord").toBool())) {
-        if (pScanOptions->bCollectionCopyRemove) {
-            if (_scanResult.listHandlers.count()) {
-                XHandler::addRecord_Remove(&_scanResult.listHandlers, XBinary::getDeviceFileName(pDevice));
-            }
-        }
+    // A move already consumes its input. Only append a removal for a real copy batch.
+    if (pScanOptions->bCollection && pScanOptions->bCollectionCopyFiles && pScanOptions->bCollectionCopyRemove &&
+        !pScanOptions->bCollectionCopyMoveToFirst && !pDevice->property("IsArchiveRecord").toBool() && !_scanResult.listHandlers.isEmpty()) {
+        XHandler::addRecord_Remove(&_scanResult.listHandlers, XBinary::getDeviceFileName(pDevice));
     }
 
     if (m_pScanOptions->bCollection) {

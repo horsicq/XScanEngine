@@ -48,6 +48,7 @@ public:
     virtual void process() override;
 
 private:
+    void processDirectory(XBinary::PDSTRUCT *pPdStruct, qint32 nFreeIndex);
     XScanEngine::SCAN_RESULT _scanDevice(QIODevice *pDevice, XScanEngine::SCAN_OPTIONS *pScanOptions, XBinary::PDSTRUCT *pPdStruct);
 
 signals:
