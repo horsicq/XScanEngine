@@ -1168,6 +1168,7 @@ XBinary::XIDSTRING _TABLE_XScanEngine_RECORD_NAME[] = {
     {XScanEngine::RECORD_NAME_ZLIB, QString("zlib")},
     {XScanEngine::RECORD_NAME_ZORTECHC, QString("Zortech C")},
     {XScanEngine::RECORD_NAME_ZPROTECT, QString("ZProtect")},
+    {XScanEngine::RECORD_NAME_GLIBC, QString("GLIBC")},
     {XScanEngine::RECORD_NAME_UNKNOWN0, QString("_Unknown")},
     {XScanEngine::RECORD_NAME_UNKNOWN1, QString("_Unknown")},
     {XScanEngine::RECORD_NAME_UNKNOWN2, QString("_Unknown")},
@@ -5148,6 +5149,11 @@ QString XScanEngine::recordNameIdToString(RECORD_NAME name)
 XScanEngine::RECORD_NAME XScanEngine::recordNameStringToId(const QString &sName)
 {
     QString _sName = sName.toUpper().remove(" ").remove("-");
+
+    // Signatures use the product name as well as "Flex License Manager".
+    if (_sName == QLatin1String("FLEXLM")) {
+        return RECORD_NAME_FLEXLM;
+    }
 
     return (XScanEngine::RECORD_NAME)XBinary::XIDSTRING_ftStringToId(_sName, _TABLE_XScanEngine_RECORD_NAME,
                                                                      sizeof(_TABLE_XScanEngine_RECORD_NAME) / sizeof(XBinary::XIDSTRING));

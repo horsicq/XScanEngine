@@ -1072,6 +1072,8 @@ public:
         RECORD_NAME_ZORTECHC,
         RECORD_NAME_ZSTD,
         RECORD_NAME_ZPROTECT,
+        RECORD_NAME_GLIBC,
+        // Keep the dynamic IDs used by format detectors after all named records.
         RECORD_NAME_UNKNOWN0,
         RECORD_NAME_UNKNOWN1,
         RECORD_NAME_UNKNOWN2,

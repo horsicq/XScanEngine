@@ -21,6 +21,7 @@
 #include "xscanengineconsole.h"
 #include "xconsoloutput.h"
 
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -539,6 +540,17 @@ int XScanEngineConsole::process()
         }
 
         if ((!bNeedDatabase) || bDbLoaded) {
+            // Resolve only the roots explicitly selected for diec. findFiles
+            // still skips links encountered while walking those directories.
+            if (engineType == XScanEngine::SCANENGINETYPE_DIE) {
+                for (QString &sTarget : listArgs) {
+                    const QString sCanonical = QFileInfo(sTarget).canonicalFilePath();
+                    if (!sCanonical.isEmpty()) {
+                        sTarget = sCanonical;
+                    }
+                }
+            }
+
             nResult = handleFiles(listArgs, &scanOptions, m_scanEngine, &pdStruct);
         } else {
             printf("Cannot load database: %s\n", scanOptions.sMainDatabasePath.toUtf8().data());

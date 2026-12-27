@@ -24,7 +24,7 @@ PNG_Script::PNG_Script(XPNG *pPNG, XBinary::FILEPART filePart, const OPTIONS &sc
     : Image_Script(pPNG, filePart, scanOptions, pPdStruct)
 {
     m_pPNG = pPNG;
-    m_ihdr = m_pPNG->getIHDR();
+    m_ihdr = m_pPNG->getIHDR(pPdStruct);
 }
 
 quint32 PNG_Script::getWidth()
