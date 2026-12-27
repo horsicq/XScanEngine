@@ -192,6 +192,8 @@ QVariant ScanItemModel::data(const QModelIndex &index, int nRole) const
             result = scanStruct.varInfo2;
         } else if (nRole == Qt::UserRole + UD_UUID) {
             result = scanStruct.id.sUuid;
+        } else if (nRole == Qt::UserRole + UD_MESSAGES) {
+            result = scanStruct.listMessages;
         }
 #ifdef QT_GUI_LIB
         else if (nRole == Qt::ForegroundRole) {

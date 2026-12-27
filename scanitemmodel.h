@@ -39,7 +39,8 @@ public:
         UD_NAME,
         UD_INFO,
         UD_INFO2,
-        UD_UUID
+        UD_UUID,
+        UD_MESSAGES
     };
 
     // TODO nNumberOfColumns remove, use scanOptions
