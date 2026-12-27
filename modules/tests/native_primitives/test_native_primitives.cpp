@@ -129,7 +129,7 @@ static QVector<quint32> naiveRelations(const QByteArray &data, const QVector<XSc
 static void testRelations()
 {
     QVector<XScanNative::RelationGroup> groups;
-    REQUIRE(XScanNative::relationGroups({QVariantList{QVariantList{0, 2}}, QVariantList{QVariantList{1, 2}}}, 2, &groups));
+    REQUIRE(XScanNative::relationGroups({QVariantList{QVariant(QVariantList{0, 2})}, QVariantList{QVariant(QVariantList{1, 2})}}, 2, &groups));
     REQUIRE(XScanNative::relations(QByteArray("aaaab"), groups, 2) == QVector<quint32>({0, 3, 1, 3}));
     // Pair offset equal to tail is valid because the candidate endpoint is exclusive.
     REQUIRE(XScanNative::relations(QByteArray("aaa"), {{XScanNative::RelationPair{0, 2}}}, 2) == QVector<quint32>({0, 1}));
@@ -139,10 +139,10 @@ static void testRelations()
     REQUIRE(XScanNative::relations(QByteArray("x"), all32, 0) == QVector<quint32>({0, 0xffffffffu}));
     groups.clear();
     REQUIRE(!XScanNative::relationGroups({QVariant(QVariantList{})}, 0, &groups));
-    REQUIRE(!XScanNative::relationGroups({QVariantList{QVariantList{0, 3}}}, 2, &groups));
-    REQUIRE(!XScanNative::relationGroups({QVariantList{QVariantList{0, 1, 2}}}, 2, &groups));
+    REQUIRE(!XScanNative::relationGroups({QVariant(QVariantList{QVariant(QVariantList{0, 3})})}, 2, &groups));
+    REQUIRE(!XScanNative::relationGroups({QVariant(QVariantList{QVariant(QVariantList{0, 1, 2})})}, 2, &groups));
     QVariantList excessGroups;
-    for (int i = 0; i < 33; ++i) excessGroups.append(QVariantList{QVariantList{0, 0}});
+    for (int i = 0; i < 33; ++i) excessGroups.append(QVariantList{QVariant(QVariantList{0, 0})});
     REQUIRE(!XScanNative::relationGroups(excessGroups, 0, &groups));
     QVariantList excessPairs;
     for (int i = 0; i < 257; ++i) excessPairs.append(QVariantList{0, 0});
