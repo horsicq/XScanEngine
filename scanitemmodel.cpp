@@ -316,6 +316,32 @@ QString ScanItemModel::toString(XBinary::FORMATTYPE formatType)
     return sResult;
 }
 
+void ScanItemModel::addMessageRows()
+{
+    beginResetModel();
+    _addMessageRows(m_pRootItem);
+    endResetModel();
+}
+
+void ScanItemModel::_addMessageRows(ScanItem *pItem)
+{
+    const qint32 nNumberOfChildren = pItem->childCount();
+
+    for (qint32 i = 0; i < nNumberOfChildren; i++) {
+        ScanItem *pChild = pItem->child(i);
+
+        if (pChild->childCount()) {
+            _addMessageRows(pChild);
+        } else {
+            const QStringList listMessages = pChild->scanStruct().listMessages;
+
+            for (const QString &sMessage : listMessages) {
+                pChild->appendChild(new ScanItem(sMessage, pChild, pChild->columnCount(), true));
+            }
+        }
+    }
+}
+
 ScanItem *ScanItemModel::rootItem()
 {
     return this->m_pRootItem;

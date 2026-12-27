@@ -62,8 +62,12 @@ public:
     void coloredOutput();
     QString toString(XBinary::FORMATTYPE formatType = XBinary::FORMATTYPE_UNKNOWN);
     ScanItem *rootItem();
+    // Shows each result's messages as rows under it. For display only: the exports treat a row with
+    // child rows as a group, so don't call this on a model that is exported.
+    void addMessageRows();
 
 private:
+    void _addMessageRows(ScanItem *pItem);
     void _toXML(QXmlStreamWriter *pXml, ScanItem *pItem, qint32 nLevel);
 #if (QT_VERSION_MAJOR > 4)
     void _toJSON(QJsonObject *pJsonObject, ScanItem *pItem, qint32 nLevel);
