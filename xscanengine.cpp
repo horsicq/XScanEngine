@@ -1636,7 +1636,7 @@ void XScanEngine::_loadMetadata(const QString &sDatabasePath, DT databaseType, X
                         const DATABASE_TAR_ENTRY &entry = listEntries.at(i);
                         QFileInfo fi(entry.sPath);
 
-                        if ((fi.suffix().toLower() == "txt") && (fi.dir().dirName() == "_metadata")) {
+                        if ((fi.suffix().toLower() == "txt") && (fi.path() == "_metadata")) {
                             XBinary::FT fileType = mapFileTypes.value(fi.completeBaseName(), XBinary::FT_UNKNOWN);
                             m_listMetadata.append(_parseMetadata(QString::fromUtf8(entry.baData), fileType, databaseType));
                         }
@@ -1721,6 +1721,7 @@ bool XScanEngine::loadDatabase(const QString &sDatabasePath, DT databaseType, bo
 {
     bool bResult = false;
 
+    const qint32 nPreviousCount = m_listSignatures.count();
     QString _sDatabasePath = sDatabasePath;
 
     if (_sDatabasePath == "") {
@@ -1811,17 +1812,15 @@ bool XScanEngine::loadDatabase(const QString &sDatabasePath, DT databaseType, bo
             // Load from directory with optional cache optimization
             QString sCachePath;
             bool bCacheLoaded = false;
-            quint32 nFileCount = 0;
-            quint64 nTotalSize = 0;
-            qint64 nNewestMtime = 0;
+            QByteArray baFingerprint;
 
             sCachePath = _getDatabaseCachePath(_sDatabasePath);
 
             if (bUseCache) {
                 // Fast path: try cache first, only walk directory if cache file exists
                 if (XBinary::isFileExists(sCachePath)) {
-                    _getDatabaseStats(_sDatabasePath, &nFileCount, &nTotalSize, &nNewestMtime);
-                    bCacheLoaded = _loadDatabaseCache(sCachePath, nFileCount, nTotalSize, nNewestMtime, pPdStruct);
+                    baFingerprint = _getDatabaseFingerprint(_sDatabasePath, databaseType);
+                    bCacheLoaded = _loadDatabaseCache(sCachePath, baFingerprint, pPdStruct);
                 }
             } else {
                 // Remove stale cache file when caching is disabled
@@ -1875,10 +1874,10 @@ bool XScanEngine::loadDatabase(const QString &sDatabasePath, DT databaseType, bo
                 std::sort(listNewRecords.begin(), listNewRecords.end(), sort_signature_prio);
 
                 if (bUseCache) {
-                    if (nFileCount == 0) {
-                        _getDatabaseStats(_sDatabasePath, &nFileCount, &nTotalSize, &nNewestMtime);
+                    if (baFingerprint.isEmpty()) {
+                        baFingerprint = _getDatabaseFingerprint(_sDatabasePath, databaseType);
                     }
-                    _saveDatabaseCache(sCachePath, listNewRecords, nFileCount, nTotalSize, nNewestMtime);
+                    _saveDatabaseCache(sCachePath, listNewRecords, baFingerprint);
                 }
 
                 m_listSignatures.append(listNewRecords);
@@ -1893,7 +1892,27 @@ bool XScanEngine::loadDatabase(const QString &sDatabasePath, DT databaseType, bo
         }
 
         if (bResult) {
-            std::sort(m_listSignatures.begin(), m_listSignatures.end(), sort_signature_prio);
+            std::sort(m_listSignatures.begin() + nPreviousCount, m_listSignatures.end(), sort_signature_prio);
+
+            // Priority is compared only for pairs of numbered names. Re-sorting the
+            // combined list can reorder main rules even for an unused custom helper.
+            if (nPreviousCount && (m_listSignatures.count() > nPreviousCount)) {
+                QList<SIGNATURE_RECORD> listMerged;
+                listMerged.reserve(m_listSignatures.count());
+                qint32 nMain = 0;
+                qint32 nCustom = nPreviousCount;
+
+                while (listMerged.count() < m_listSignatures.count()) {
+                    if ((nMain < nPreviousCount) && ((nCustom == m_listSignatures.count()) ||
+                                                     !sort_signature_prio(m_listSignatures.at(nCustom), m_listSignatures.at(nMain)))) {
+                        listMerged.append(m_listSignatures.at(nMain++));
+                    } else {
+                        listMerged.append(m_listSignatures.at(nCustom++));
+                    }
+                }
+
+                m_listSignatures.swap(listMerged);
+            }
         }
 
 #ifdef QT_DEBUG
@@ -2799,29 +2818,29 @@ QString XScanEngine::_getDatabaseCachePath(const QString &sDatabasePath)
     return sCacheDir + QDir::separator() + sHashName;
 }
 
-void XScanEngine::_getDatabaseStats(const QString &sDatabasePath, quint32 *pnFileCount, quint64 *pnTotalSize, qint64 *pnNewestMtime)
+QByteArray XScanEngine::_getDatabaseFingerprint(const QString &sDatabasePath, DT databaseType)
 {
-    // TODO rewrite
-    // Load from database then show
-    *pnFileCount = 0;
-    *pnTotalSize = 0;
-    *pnNewestMtime = 0;
+    // Cached records include the database role and the file type determined by the path.
+    QByteArray baStats;
+    QDataStream stream(&baStats, QIODevice::WriteOnly);
+    stream.setVersion(QDataStream::Qt_5_0);
+    stream << (qint32)databaseType;
 
     QDirIterator it(sDatabasePath, QDir::Files, QDirIterator::Subdirectories);
 
     while (it.hasNext()) {
         it.next();
         QFileInfo fi = it.fileInfo();
-        (*pnFileCount)++;
-        (*pnTotalSize) += fi.size();
-        qint64 nMtime = fi.lastModified().toMSecsSinceEpoch();
-        if (nMtime > *pnNewestMtime) {
-            *pnNewestMtime = nMtime;
-        }
+        stream << fi.absoluteFilePath() << fi.size() << fi.lastModified().toMSecsSinceEpoch();
+#if QT_VERSION >= QT_VERSION_CHECK(5, 10, 0)
+        stream << fi.metadataChangeTime().toMSecsSinceEpoch();
+#endif
     }
+
+    return QCryptographicHash::hash(baStats, QCryptographicHash::Sha256);
 }
 
-bool XScanEngine::_loadDatabaseCache(const QString &sCachePath, quint32 nFileCount, quint64 nTotalSize, qint64 nNewestMtime, XBinary::PDSTRUCT *pPdStruct)
+bool XScanEngine::_loadDatabaseCache(const QString &sCachePath, const QByteArray &baFingerprint, XBinary::PDSTRUCT *pPdStruct)
 {
     QFile file(sCachePath);
 
@@ -2838,31 +2857,30 @@ bool XScanEngine::_loadDatabaseCache(const QString &sCachePath, quint32 nFileCou
 
     quint32 nMagic = 0;
     quint32 nVersion = 0;
-    quint32 nCachedFileCount = 0;
-    quint64 nCachedTotalSize = 0;
-    qint64 nCachedNewestMtime = 0;
+    QByteArray baCachedFingerprint;
 
     QString sCachedEngineName;
     stream >> nMagic >> nVersion;
 
-    if (nMagic != 0x44494543 || nVersion != 5) {
+    if (nMagic != 0x44494543 || nVersion != 6) {
         return false;
     }
 
-    stream >> sCachedEngineName >> nCachedFileCount >> nCachedTotalSize >> nCachedNewestMtime;
+    stream >> sCachedEngineName >> baCachedFingerprint;
 
     if (sCachedEngineName != getEngineName()) {
         return false;
     }
 
-    if (nCachedFileCount != nFileCount || nCachedTotalSize != nTotalSize || nCachedNewestMtime != nNewestMtime) {
+    if (baCachedFingerprint != baFingerprint) {
         return false;
     }
 
     quint32 nRecordCount = 0;
     stream >> nRecordCount;
 
-    m_listSignatures.reserve(m_listSignatures.size() + nRecordCount);
+    QList<SIGNATURE_RECORD> listRecords;
+    listRecords.reserve(nRecordCount);
 
     for (quint32 i = 0; (i < nRecordCount) && XBinary::isPdStructNotCanceled(pPdStruct); i++) {
         SIGNATURE_RECORD record = {};
@@ -2886,12 +2904,14 @@ bool XScanEngine::_loadDatabaseCache(const QString &sCachePath, quint32 nFileCou
         record.bIsEP = (nIsEP != 0);
         record.bReadOnly = false;
 
-        m_listSignatures.append(record);
+        listRecords.append(record);
     }
 
-    if (stream.status() != QDataStream::Ok) {
+    if ((stream.status() != QDataStream::Ok) || ((quint32)listRecords.count() != nRecordCount)) {
         return false;
     }
+
+    m_listSignatures.append(listRecords);
 
 #ifdef QT_DEBUG
     qDebug("XScanEngine: loaded from cache: %s (%u records)", sCachePath.toUtf8().data(), nRecordCount);
@@ -2900,7 +2920,7 @@ bool XScanEngine::_loadDatabaseCache(const QString &sCachePath, quint32 nFileCou
     return true;
 }
 
-void XScanEngine::_saveDatabaseCache(const QString &sCachePath, const QList<SIGNATURE_RECORD> &listRecords, quint32 nFileCount, quint64 nTotalSize, qint64 nNewestMtime)
+void XScanEngine::_saveDatabaseCache(const QString &sCachePath, const QList<SIGNATURE_RECORD> &listRecords, const QByteArray &baFingerprint)
 {
     QFile file(sCachePath);
 
@@ -2912,11 +2932,9 @@ void XScanEngine::_saveDatabaseCache(const QString &sCachePath, const QList<SIGN
     stream.setVersion(QDataStream::Qt_5_0);
 
     stream << (quint32)0x44494543;  // Magic "DIEC"
-    stream << (quint32)5;           // Version
+    stream << (quint32)6;           // Version
     stream << getEngineName();
-    stream << nFileCount;
-    stream << nTotalSize;
-    stream << nNewestMtime;
+    stream << baFingerprint;
 
     quint32 nRecordCount = (quint32)listRecords.count();
     stream << nRecordCount;

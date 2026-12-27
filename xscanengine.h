@@ -1442,9 +1442,9 @@ private:
     void _loadMetadata(const QString &sDatabasePath, DT databaseType, XBinary::PDSTRUCT *pPdStruct);
     void _applyMetadata(DT databaseType);
     static QString _getDatabaseCachePath(const QString &sDatabasePath);
-    static void _getDatabaseStats(const QString &sDatabasePath, quint32 *pnFileCount, quint64 *pnTotalSize, qint64 *pnNewestMtime);
-    bool _loadDatabaseCache(const QString &sCachePath, quint32 nFileCount, quint64 nTotalSize, qint64 nNewestMtime, XBinary::PDSTRUCT *pPdStruct);
-    void _saveDatabaseCache(const QString &sCachePath, const QList<SIGNATURE_RECORD> &listRecords, quint32 nFileCount, quint64 nTotalSize, qint64 nNewestMtime);
+    static QByteArray _getDatabaseFingerprint(const QString &sDatabasePath, DT databaseType);
+    bool _loadDatabaseCache(const QString &sCachePath, const QByteArray &baFingerprint, XBinary::PDSTRUCT *pPdStruct);
+    void _saveDatabaseCache(const QString &sCachePath, const QList<SIGNATURE_RECORD> &listRecords, const QByteArray &baFingerprint);
 
 protected:
     virtual void _processDetect(SCANID *pScanID, SCAN_RESULT *pScanResult, QIODevice *pDevice, const SCANID &parentId, XBinary::FT fileType, SCAN_OPTIONS *pOptions,
