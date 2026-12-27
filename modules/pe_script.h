@@ -24,6 +24,7 @@
 #include "msdos_script.h"
 #include "xpe.h"
 #include "xcliassembly.h"
+#include "native_ep_helpers.h"
 
 class PE_Script : public MSDOS_Script {
     Q_OBJECT
@@ -136,6 +137,16 @@ public slots:
     QString getNETVersion();
     bool compareEP_NET(const QString &sSignature, qint64 nOffset = 0);
 
+    // Entry-point flow helpers of __GenericHeuristicAnalysis_By_DosX, see native_ep_helpers.h
+    qint32 advanceEpZeroFlag(const QString &sInstruction, const QString &sOpCode, qint32 nFlag);
+    qint32 advanceEpCarryFlag(const QString &sInstruction, const QString &sOpCode, qint32 nFlag);
+    qint32 getEpKnownBranchResult(const QString &sOpCode, qint32 nZeroFlag, qint32 nCarryFlag);
+    QString getAsmOpCode(const QString &sInstruction);
+    bool isVirtualAddressRangeFileBacked(double dAddress, double dSize, quint32 nFlags);
+    bool isEpNativeNearTransfer(double dAddress, const QString &sInstruction, double dLength);
+    QVariant quickEpProvenFaulting(const QString &sInstruction, const QString &sOpCode, bool bStackPointerZero, bool bKnownValues);
+    QVariant quickEpStackPointerZero(const QString &sInstruction, const QString &sOpCode, bool bZero, bool bKnownValues);
+
 private:
     XPE *m_pPE;
     quint64 m_nMapDeviceGeneration;
@@ -151,6 +162,7 @@ private:
     QList<XPE::RESOURCE_RECORD> m_listResourceRecords;
     qint32 m_nNumberOfResources;
     QList<XPE_DEF::IMAGE_SECTION_HEADER> m_listSectionHeaders;
+    QVector<XScanNativeEp::EpSection> m_listEpSections;
     QList<XPE::SECTION_RECORD> m_listSectionRecords;
     QList<QString> m_listSectionNameStrings;
     QList<XPE::IMPORT_HEADER> m_listImportHeaders;

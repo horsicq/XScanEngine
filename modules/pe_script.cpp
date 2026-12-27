@@ -51,6 +51,10 @@ PE_Script::PE_Script(XPE *pPE, XBinary::FILEPART filePart, const OPTIONS &scanOp
 
     m_nNumberOfSections = m_pPE->getFileHeader_NumberOfSections();
     m_listSectionHeaders = m_pPE->getSectionHeaders(getPdStruct());
+    m_listEpSections.reserve(m_listSectionHeaders.count());
+    for (qint32 i = 0; i < m_listSectionHeaders.count(); i++) {
+        m_listEpSections.append({getSectionVirtualAddress(i), getSectionFileSize(i), getSectionFileOffset(i), getSectionCharacteristics(i)});
+    }
     m_listSectionRecords = m_pPE->getSectionRecords(&m_listSectionHeaders, getPdStruct());
     m_listSectionNameStrings = m_pPE->getSectionNames(&m_listSectionRecords, getPdStruct());
 
@@ -378,6 +382,56 @@ QVariant PE_Script::mapVirtualRange(const QVariant &address, const QVariant &siz
     }
     return XScanNative::mapRange(vaInput.toDouble(), sizeInput.toDouble(), flagInput.toDouble(), backedInput.toBool(), (quint64)getImageBase(), getSize(), sections,
                                  [&](quint64 va) { return VAToOffset((qint64)va); });
+}
+
+qint32 PE_Script::advanceEpZeroFlag(const QString &sInstruction, const QString &sOpCode, qint32 nFlag)
+{
+    return XScanNativeEp::advanceZeroFlag(sInstruction, sOpCode, nFlag);
+}
+
+qint32 PE_Script::advanceEpCarryFlag(const QString &sInstruction, const QString &sOpCode, qint32 nFlag)
+{
+    return XScanNativeEp::advanceCarryFlag(sInstruction, sOpCode, nFlag);
+}
+
+qint32 PE_Script::getEpKnownBranchResult(const QString &sOpCode, qint32 nZeroFlag, qint32 nCarryFlag)
+{
+    return XScanNativeEp::knownBranchResult(sOpCode, nZeroFlag, nCarryFlag);
+}
+
+QString PE_Script::getAsmOpCode(const QString &sInstruction)
+{
+    return XScanNativeEp::asmOpCode(sInstruction);
+}
+
+bool PE_Script::isVirtualAddressRangeFileBacked(double dAddress, double dSize, quint32 nFlags)
+{
+    return XScanNativeEp::isRangeFileBacked(dAddress, dSize, nFlags, (double)getImageBase(), (double)getSize(), m_listEpSections,
+                                            [this](qint64 nAddress) { return VAToOffset(nAddress); });
+}
+
+bool PE_Script::isEpNativeNearTransfer(double dAddress, const QString &sInstruction, double dLength)
+{
+    const XScanNativeEp::TRANSFER transfer = XScanNativeEp::nearTransfer(sInstruction);
+
+    if (transfer == XScanNativeEp::TRANSFER_NONE || !(dLength >= 1 && dLength <= 15) ||
+        !isVirtualAddressRangeFileBacked(dAddress, dLength, XPE_DEF::S_IMAGE_SCN_MEM_EXECUTE)) {
+        return false;
+    }
+    if (m_imageFileHeader.Machine != XPE_DEF::S_IMAGE_FILE_MACHINE_I386) return true;
+
+    const qint64 nOffset = VAToOffset((qint64)dAddress);
+    return XScanNativeEp::isNearEncoding(transfer, dLength, [this, nOffset](qint32 nIndex) { return readByte(nOffset + nIndex); });
+}
+
+QVariant PE_Script::quickEpProvenFaulting(const QString &sInstruction, const QString &sOpCode, bool bStackPointerZero, bool bKnownValues)
+{
+    return XScanNativeEp::quickProvenFaulting(sInstruction, sOpCode, bStackPointerZero, bKnownValues);
+}
+
+QVariant PE_Script::quickEpStackPointerZero(const QString &sInstruction, const QString &sOpCode, bool bZero, bool bKnownValues)
+{
+    return XScanNativeEp::quickStackPointerZero(sInstruction, sOpCode, bZero, bKnownValues);
 }
 
 quint16 PE_Script::getNumberOfSections()

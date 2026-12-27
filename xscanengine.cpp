@@ -3440,7 +3440,8 @@ QString XScanEngine::_translateType(const QString &sString)
 
 void XScanEngine::sortRecords(QList<SCANSTRUCT> *pListRecords)
 {
-    std::sort(pListRecords->begin(), pListRecords->end(), _sortItems);
+    // Stable: records of one priority stay in the order of detection, with any standard library
+    std::stable_sort(pListRecords->begin(), pListRecords->end(), _sortItems);
 }
 
 QString XScanEngine::getProtection(SCAN_OPTIONS *pScanOptions, QList<SCANSTRUCT> *pListRecords)
