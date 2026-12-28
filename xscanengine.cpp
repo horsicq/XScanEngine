@@ -3100,6 +3100,7 @@ XScanEngine::SCANSTRUCT XScanEngine::createHeaderScanStruct(const SCANSTRUCT *pS
     result.sInfo = "";
     result.varInfo.clear();
     result.varInfo2.clear();
+    result.listMessages.clear();
 
     return result;
 }

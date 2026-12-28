@@ -192,6 +192,8 @@ QVariant ScanItemModel::data(const QModelIndex &index, int nRole) const
             result = scanStruct.varInfo2;
         } else if (nRole == Qt::UserRole + UD_UUID) {
             result = scanStruct.id.sUuid;
+        } else if (nRole == Qt::UserRole + UD_MESSAGES) {
+            result = scanStruct.listMessages;
         }
 #ifdef QT_GUI_LIB
         else if (nRole == Qt::ForegroundRole) {
@@ -312,6 +314,32 @@ QString ScanItemModel::toString(XBinary::FORMATTYPE formatType)
     }
 
     return sResult;
+}
+
+void ScanItemModel::addMessageRows()
+{
+    beginResetModel();
+    _addMessageRows(m_pRootItem);
+    endResetModel();
+}
+
+void ScanItemModel::_addMessageRows(ScanItem *pItem)
+{
+    const qint32 nNumberOfChildren = pItem->childCount();
+
+    for (qint32 i = 0; i < nNumberOfChildren; i++) {
+        ScanItem *pChild = pItem->child(i);
+
+        if (pChild->childCount()) {
+            _addMessageRows(pChild);
+        } else {
+            const QStringList listMessages = pChild->scanStruct().listMessages;
+
+            for (const QString &sMessage : listMessages) {
+                pChild->appendChild(new ScanItem(sMessage, pChild, pChild->columnCount(), true));
+            }
+        }
+    }
 }
 
 ScanItem *ScanItemModel::rootItem()

@@ -1118,6 +1118,7 @@ public:
         qint32 nPrio;
         // bool bIsProtection;
         // bool bIsBundle;
+        QStringList listMessages;  // Messages the signature logged before it set this result
     };
 
     struct ERROR_RECORD {
